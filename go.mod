@@ -2,7 +2,7 @@ module github.com/xiaobei206/beixiaoguo-web
 
 go 1.22
 
-require github.com/beilunyang/openhongguo v0.0.0-20261124183047-c06200c5e5b1
+require github.com/beilunyang/openhongguo v1.0.2
 
 // Pin the SDK to the user's actively maintained fork rather than upstream main.
-replace github.com/beilunyang/openhongguo => github.com/xiaobei206/openhongguo v0.0.0-20261124183047-c06200c5e5b1
+replace github.com/beilunyang/openhongguo => github.com/xiaobei206/openhongguo v1.0.2

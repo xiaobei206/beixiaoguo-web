@@ -66,15 +66,11 @@ jobs:
           overwrite_files: true
           body: |
             ## 本次更新
-            - 移除详情、安装、投屏和设置弹窗关闭按钮外侧多余的方形焦点框。
-            - 粉色改为直接显示在圆形边框上；点击或键盘聚焦时只改变圆边框颜色，不再绘制方形 outline。
-            - 保留 0.1.27 的 34×34px 正圆、零内边距和 CSS 居中 X；播放、全屏与切集逻辑没有改动。
-            - 增加 UI 冒烟断言，CSS/JS 资源缓存键和页脚版本同步升级到 0.1.28。
-            ## 下载
-            - N1 / iStoreOS（ARM64）：`beixiaoguo-v${{ steps.meta.outputs.version }}-linux-arm64`
-            - Linux x86_64（AMD64）：`beixiaoguo-v${{ steps.meta.outputs.version }}-linux-amd64`
-            - SHA-256 校验文件：`beixiaoguo-v${{ steps.meta.outputs.version }}-SHA256SUMS.txt`
+            - 将内置 Go SDK 从旧固定提交升级到自有正式版 openhongguo v1.0.2。
+            - 同步 v1.0.2 的 V5 播放请求业务参数、分集类型传递、设备画像和签名请求头。
+            - 保留 N1 原有 CENC/Range 媒体代理、缓存、预热及电视接力功能。
+            - 本次按 CI 重新测试并编译 Linux ARM64 / AMD64，并附 SHA-256 校验文件。
 
-            Go 测试、浏览器语法与 UI 冒烟测试、Shell 语法检查及 ARM64/AMD64 交叉编译全部通过。桌面及 iPhone 的真实浏览器实机验收仍需完成。
+            Go 单元测试、浏览器 JavaScript 与 UI 冒烟、Shell 语法检查及双架构交叉编译通过后才发布。真实 N1 播放仍需设备实测。
           files: |
             dist/*

@@ -1782,6 +1782,25 @@
       button.disabled = false;
     }
   });
+  $("#reset-anonymous-device").addEventListener("click", async () => {
+    const button = $("#reset-anonymous-device");
+    const status = $("#identity-reset-status");
+    if (!window.confirm(
+      "更换当前 N1 服务进程的匿名身份？连接到此 N1 进程的其他浏览器也会使用新身份。不会删除收藏、观看历史、播放进度、缓存或应用设置。若注册失败，SDK 会尝试恢复原身份。"
+    )) return;
+    button.disabled = true;
+    status.textContent = "正在更换当前 N1 服务进程匿名身份…";
+    try {
+      const result = await request("/api/v1/identity/reset", {method:"POST"});
+      status.textContent = result.message || "匿名设备更换成功";
+      showToast("N1 服务匿名身份已更换");
+    } catch (error) {
+      status.textContent = error.message || "匿名身份更换失败；请检查网络后重试";
+      showToast(status.textContent);
+    } finally {
+      button.disabled = false;
+    }
+  });
   window.addEventListener("pagehide", () => setPlaybackActivity(false));
 
   loadView("discover", false);

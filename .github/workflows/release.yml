@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - VERSION
+      - cmd/beixiaoguo/main.go
+      - internal/webui/index.html
+      - scripts/check-ui-startup.mjs
   workflow_dispatch:
 
 permissions:

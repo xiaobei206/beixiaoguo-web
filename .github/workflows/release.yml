@@ -1,28 +1,12 @@
-name: Release
+          body: |
+            ## 本次更新
+            - 修复 N1 网页剧集详情读取：改用与 Android/iOS 相同的 GetSeries + ListEpisodes 调用链，不再用批量详情端点读取单部作品。
+            - 仅当分集读取返回 ANONYMOUS_LIMITED 时保留系列详情并返回空分集；其他上游错误仍明确失败。
+            - 固定沿用自有 openhongguo v1.0.5；保留原有匿名身份管理、CENC/Range 媒体代理、缓存、预热及电视接力功能。
+            - 新增 Go 回归测试，并按 CI 重新测试、编译 Linux ARM64 / AMD64，附 SHA-256 校验文件。
 
-on:
-  push:
-    branches: [main]
-    paths:
-      - VERSION
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-jobs:
-  release:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.22.x"
-          cache: true
-      - name: Read release version
-        id: meta
+            Go 单元测试、浏览器 JavaScript 与 UI 冒烟、Shell 语法检查及双架构交叉编译通过后才发布。Release 不等于 N1 已安装；真实 N1 详情与播放仍需设备验收。
+          files: | id: meta
         shell: bash
         run: |
           VERSION="$(tr -d '\r\n' < VERSION)"

@@ -1,3 +1,10 @@
+## 0.1.33 — N1 Web 单剧详情接口修复（2026-12-04，Release 待生成）
+
+- 本版基于代码提交 `eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`：详情读取改用 `GetSeries` + `ListEpisodes`，与原生客户端调用链一致。
+- 仅在分集请求 `sdk.ErrAnonymousLimited` 时返回系列详情及空分集；其他错误传播。新增 Go 测试覆盖请求顺序、响应结构、匿名空分集、其他错误和 series missing。
+- 代码提交 CI Run [#47159272190](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47159272190) 已成功；交接文档提交 CI Run [#47159577505](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47159577505) 已成功。
+- 本次更新 VERSION 并修订 Release notes；Release workflow 会再次运行 Go tests、双架构构建和资产发布。发布后仍须使用 N1 更新器安装并实测，Release 不代表设备已更新。
+
 ## 0.1.32 维护修复 — N1 Web 详情接口对齐原生 SDK 调用链（2026-12-04）
 
 - 提交 `eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`：`internal/api/server.go` 的详情 handler 从 `GetSeriesBatch` 改为 `GetSeries` + `ListEpisodes`，响应仍为 `{series, episodes}`。

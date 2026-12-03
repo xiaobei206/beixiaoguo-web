@@ -9,11 +9,13 @@
 
 ## 当前状态
 
+- **0.1.33（待 Release）**：本次剧集详情调用链修复代码已提交并通过代码 CI；本次准备更新 VERSION，待 Release 工作流完成 Go 测试、ARM64/AMD64 编译及正式资产发布。发布后需通过 N1 更新器安装，不能将 main 或 CI 产物视为已安装。
+
 ### 2026-12-04：网页剧集详情调用链与原生客户端对齐
 
 - 用户报告：Android/iOS 更换匿名身份后已恢复播放，但 Cloudflare 与 N1 Web 仍有故障。
 - 源码对照：原生 Android/iOS 详情页使用 `GetSeries` + `ListEpisodes`；原 N1 Web `seriesDetail` handler 仍用 `GetSeriesBatch`。
-- 已提交代码：`eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`。N1 Web 详情 handler 现先调用 `GetSeries`，再调用 `ListEpisodes`，保留 `{series, episodes}` JSON contract。
+- 已提交代码：`eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`；该代码提交的 CI Run [#47159272190](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47159272190) 已成功，交接文档提交 CI Run [#47159577505](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47159577505) 也已成功。N1 Web 详情 handler 现先调用 `GetSeries`，再调用 `ListEpisodes`，保留 `{series, episodes}` JSON contract。
 - 错误处理对齐 Android：若仅分集请求返回 `sdk.ErrAnonymousLimited`，保留 series 并返回空 episodes；剧集详情自身失败、网络/限流/验证等其他分集错误仍向上层返回，不会伪装成空列表。
 - 新增 Go 单测覆盖调用顺序、响应字段、匿名空分集容错、其他分集错误传播、剧集缺失时跳过分集调用。
 - 原 `series-detail` API 缓存 TTL 为 24 小时；缓存保存在 N1 服务进程内存。部署新二进制时应重启服务，进程重启会清空旧 API cache。当前尚未构建 Release 或安装到 N1。

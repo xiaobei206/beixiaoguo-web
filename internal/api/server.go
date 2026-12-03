@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/beilunyang/openhongguo/sdk"
+	"github.com/beilunyang/openhongguo/sdk/model"
 
 	"github.com/xiaobei206/beixiaoguo-web/internal/imageproxy"
 	"github.com/xiaobei206/beixiaoguo-web/internal/media"
@@ -335,20 +336,37 @@ func (s *Server) seriesDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.run(w, r, "series-detail", func(ctx context.Context) (any, error) {
-		// GetSeries and ListEpisodes both call the same upstream seriesDetail API.
-		// GetSeriesBatch returns the series and its episodes in one upstream request.
-		details, err := s.client.GetSeriesBatch(ctx, []string{id})
-		if err != nil {
-			return nil, err
-		}
-		if len(details) == 0 || details[0].Series == nil {
-			return nil, errSeriesNotFound
-		}
-		return map[string]any{
-			"series":   details[0].Series,
-			"episodes": details[0].Episodes,
-		}, nil
+		return loadSeriesDetail(ctx, id, s.client.GetSeries, s.client.ListEpisodes)
 	})
+}
+
+
+func loadSeriesDetail(
+	ctx context.Context,
+	id string,
+	getSeries func(context.Context, string) (*model.Series, error),
+	listEpisodes func(context.Context, string, sdk.EpisodeOptions) (*sdk.Page[model.Episode], error),
+) (map[string]any, error) {
+	series, err := getSeries(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if series == nil {
+		return nil, errSeriesNotFound
+	}
+
+	var episodes []model.Episode
+	page, episodesErr := listEpisodes(ctx, id, sdk.EpisodeOptions{})
+	if episodesErr != nil && !errors.Is(episodesErr, sdk.ErrAnonymousLimited) {
+		return nil, episodesErr
+	}
+	if episodesErr == nil && page != nil {
+		episodes = page.Items
+	}
+	if episodes == nil {
+		episodes = []model.Episode{}
+	}
+	return map[string]any{"series": series, "episodes": episodes}, nil
 }
 
 func (s *Server) episodes(w http.ResponseWriter, r *http.Request) {

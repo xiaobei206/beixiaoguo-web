@@ -2,8 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/beilunyang/openhongguo/sdk"
+	"github.com/beilunyang/openhongguo/sdk/model"
 )
 
 func TestAPICacheStoresExpiresAndEvicts(t *testing.T) {
@@ -139,5 +143,91 @@ func TestStaleAPICacheSurvivesExpiryForFallback(t *testing.T) {
 	}
 	if got, ok := s.getStaleCached("discover:/api/v1/discover?channel=推荐"); !ok || string(got) != "old-list" {
 		t.Fatalf("stale fallback = %q, %v", got, ok)
+	}
+}
+
+func TestLoadSeriesDetailUsesNativeGetSeriesAndListEpisodes(t *testing.T) {
+	calls := []string{}
+	wantSeries := &model.Series{}
+	wantEpisodes := []model.Episode{{}}
+	result, err := loadSeriesDetail(
+		context.Background(), "series-1",
+		func(_ context.Context, id string) (*model.Series, error) {
+			calls = append(calls, "getSeries:"+id)
+			return wantSeries, nil
+		},
+		func(_ context.Context, id string, opts sdk.EpisodeOptions) (*sdk.Page[model.Episode], error) {
+			calls = append(calls, "listEpisodes:"+id)
+			if opts != (sdk.EpisodeOptions{}) {
+				t.Fatalf("episode options = %+v, want zero-value options", opts)
+			}
+			return &sdk.Page[model.Episode]{Items: wantEpisodes}, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("loadSeriesDetail returned error: %v", err)
+	}
+	if len(calls) != 2 || calls[0] != "getSeries:series-1" || calls[1] != "listEpisodes:series-1" {
+		t.Fatalf("call order = %v", calls)
+	}
+	if result["series"] != wantSeries {
+		t.Fatal("series result was not preserved")
+	}
+	episodes, ok := result["episodes"].([]model.Episode)
+	if !ok || len(episodes) != 1 {
+		t.Fatalf("episodes = %#v", result["episodes"])
+	}
+}
+
+func TestLoadSeriesDetailKeepsSeriesWhenAnonymousEpisodesAreLimited(t *testing.T) {
+	wantSeries := &model.Series{}
+	result, err := loadSeriesDetail(
+		context.Background(), "series-1",
+		func(context.Context, string) (*model.Series, error) { return wantSeries, nil },
+		func(context.Context, string, sdk.EpisodeOptions) (*sdk.Page[model.Episode], error) {
+			return nil, sdk.ErrAnonymousLimited
+		},
+	)
+	if err != nil {
+		t.Fatalf("anonymous-limited episodes should not fail series detail: %v", err)
+	}
+	if result["series"] != wantSeries {
+		t.Fatal("series should remain available")
+	}
+	episodes, ok := result["episodes"].([]model.Episode)
+	if !ok || len(episodes) != 0 {
+		t.Fatalf("episodes = %#v, want empty array", result["episodes"])
+	}
+}
+
+func TestLoadSeriesDetailPropagatesOtherEpisodeErrors(t *testing.T) {
+	wantErr := errors.New("episode transport failed")
+	_, err := loadSeriesDetail(
+		context.Background(), "series-1",
+		func(context.Context, string) (*model.Series, error) { return &model.Series{}, nil },
+		func(context.Context, string, sdk.EpisodeOptions) (*sdk.Page[model.Episode], error) {
+			return nil, wantErr
+		},
+	)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestLoadSeriesDetailStopsWhenSeriesIsMissing(t *testing.T) {
+	episodeCalled := false
+	_, err := loadSeriesDetail(
+		context.Background(), "series-1",
+		func(context.Context, string) (*model.Series, error) { return nil, nil },
+		func(context.Context, string, sdk.EpisodeOptions) (*sdk.Page[model.Episode], error) {
+			episodeCalled = true
+			return nil, nil
+		},
+	)
+	if !errors.Is(err, errSeriesNotFound) {
+		t.Fatalf("error = %v, want errSeriesNotFound", err)
+	}
+	if episodeCalled {
+		t.Fatal("episodes were requested for a missing series")
 	}
 }

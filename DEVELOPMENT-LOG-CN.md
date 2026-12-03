@@ -1,3 +1,9 @@
+## 0.1.31 — openhongguo v1.0.4 播放业务码 110001 身份恢复（2026-12-03）
+
+- Go SDK require/replace 均升级到自有正式 openhongguo v1.0.4；播放接口返回 HTTP 200 + 业务码 110001 时，SDK 默认在两次 device reset 上限内重新注册匿名 Profile 并重试。
+- 将 N1 后端二进制版本从 0.1.13 fallback 更新为 0.1.31；VERSION、README、HANDOFF 和 Release 说明同步。
+- CI/Release 构建需验证 Go 单测、浏览器启动/设置 smoke、shell 语法、Linux AMD64/ARM64 编译和 SHA-256。
+- 代码发布不等于 N1 已更新；需要通过现有 N1 更新器安装 v0.1.31 后才可做真实播放验收。
 ## 0.1.28 — 2026-11-25
 
 ### 去掉关闭按钮外侧的方形焦点框

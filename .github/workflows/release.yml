@@ -66,8 +66,8 @@ jobs:
           overwrite_files: true
           body: |
             ## 本次更新
-            - 将内置 Go SDK 从旧固定提交升级到自有正式版 openhongguo v1.0.3。
-            - 同步 v1.0.3 的 fallback_api 编码兼容回退及 V5 播放请求业务参数、分集类型传递、设备画像和签名请求头。
+            - 将内置 Go SDK 从旧固定提交升级到自有正式版 openhongguo v1.0.4。
+            - 同步 v1.0.4 的播放业务码 110001 有限匿名身份轮换，以及 fallback_api、V5 播放请求参数、分集类型、设备画像和签名头。
             - 保留 N1 原有 CENC/Range 媒体代理、缓存、预热及电视接力功能。
             - 本次按 CI 重新测试并编译 Linux ARM64 / AMD64，并附 SHA-256 校验文件。
 

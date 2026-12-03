@@ -9,6 +9,8 @@
 
 ## 当前状态
 
+- **v0.1.34 已正式发布**：Release workflow Run [#47160411449](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411449) 成功；独立 CI Run [#47160411452](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411452) 成功。正式 Release：[v0.1.34](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.34)。ARM64/AMD64 与 SHA256 资产均已发布。**仍未安装到 N1**；安装后需重启服务并真实验收。
+
 - **0.1.34（待 Release）**：本次剧集详情调用链修复代码已提交并通过代码 CI；本次准备更新 VERSION，待 Release 工作流完成 Go 测试、ARM64/AMD64 编译及正式资产发布。发布后需通过 N1 更新器安装，不能将 main 或 CI 产物视为已安装。
 
 ### 2026-12-04：网页剧集详情调用链与原生客户端对齐

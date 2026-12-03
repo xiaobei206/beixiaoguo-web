@@ -1,3 +1,11 @@
+## 0.1.34 — 正式 Release 已发布（2026-12-04）
+
+- 修复代码：`eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`；详情接口改为原生同款 `GetSeries` + `ListEpisodes`。
+- Release 提交：`7d7a108a7d4abd912be63b7037430db88140ff32`，正式版本 v0.1.34。
+- Release workflow [#47160411449](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411449) 成功；CI [#47160411452](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411452) 成功。Go tests、JS/UI/Shell smoke、Linux AMD64/ARM64 构建与资产发布通过。
+- 正式资产：[GitHub Release v0.1.34](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.34)；ARM64 `beixiaoguo-v0.1.34-linux-arm64`、AMD64 `beixiaoguo-v0.1.34-linux-amd64`、SHA256SUMS。
+- 版本发布不代表 N1 已安装；待通过现有更新器升级并重启服务，再对原问题剧集进行真实验收。
+
 ## 0.1.34 — N1 Web 单剧详情接口修复（2026-12-04，Release 待生成）
 
 - 本版基于代码提交 `eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`：详情读取改用 `GetSeries` + `ListEpisodes`，与原生客户端调用链一致。

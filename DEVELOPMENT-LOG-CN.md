@@ -1,3 +1,11 @@
+## 0.1.35 — 修复 N1 网页仍显示 0.1.28（2026-12-04，Release 待完成）
+
+- 用户已安装 v0.1.34，但网页仍显示 0.1.28。源码复核确认 `internal/webui/index.html` 的 CSS/JS 查询参数及页脚版本仍硬编码为 0.1.28；`cmd/beixiaoguo/main.go` 的本地默认值仍为 0.1.32（正式构建虽由 ldflags 覆盖，但回退构建信息也不统一）。
+- 本版将静态 HTML 的页脚和 CSS/JS cache key 更新到 0.1.35，Go 默认版本同步为 0.1.35，根目录 VERSION 提升到 0.1.35。
+- `scripts/check-ui-startup.mjs` 新增断言：HTML 页脚、CSS/JS cache key、Go 默认版本必须与 VERSION 相同，避免再次出现“二进制已升级、网页仍显示旧版本”。
+- 保留 v0.1.34 的详情链路修复（GetSeries + ListEpisodes）和已有错误容错。
+- 等待本次 CI 和正式 Release workflow 完成；安装新包后应核对网页版本及 `/api/v1/health` 的 version 字段均为 0.1.35。
+
 ## 0.1.34 — 正式 Release 已发布（2026-12-04）
 
 - 修复代码：`eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`；详情接口改为原生同款 `GetSeries` + `ListEpisodes`。

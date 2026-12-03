@@ -6,6 +6,13 @@ const source = fs.readFileSync(new URL("../internal/webui/assets/app.js", import
 const cssSource = fs.readFileSync(new URL("../internal/webui/assets/app.css", import.meta.url), "utf8");
 const indexSource = fs.readFileSync(new URL("../internal/webui/index.html", import.meta.url), "utf8");
 const manifestSource = fs.readFileSync(new URL("../internal/webui/manifest.webmanifest", import.meta.url), "utf8");
+const releaseVersion = fs.readFileSync(new URL("../VERSION", import.meta.url), "utf8").trim();
+const mainSource = fs.readFileSync(new URL("../cmd/beixiaoguo/main.go", import.meta.url), "utf8");
+assert.ok(mainSource.includes('var version = "' + releaseVersion + '"'), "Go fallback version must match VERSION");
+assert.ok(indexSource.includes("/assets/app.css?v=" + releaseVersion), "CSS cache key must match VERSION");
+assert.ok(indexSource.includes("/assets/app.js?v=" + releaseVersion), "JS cache key must match VERSION");
+assert.ok(indexSource.includes("<span>贝小果 <b>" + releaseVersion + "</b></span>"), "Visible page version must match VERSION");
+
 const elements = new Map();
 const listeners = new Map();
 const documentListeners = new Map();

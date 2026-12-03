@@ -137,6 +137,12 @@
           </div>
           <p class="settings-hint">目录/详情/分集文字数据保存在 RAM；服务重启后由自动预热重新获取，不建立永久历史资料库。</p>
         </section>
+        <section class="settings-section">
+          <h3>匿名身份</h3>
+          <p class="settings-hint">当前匿名身份由整个 N1 服务进程共享。手动更换后，连接到此 N1 进程的其他浏览器也会使用新身份；不会清除浏览器收藏、观看历史或播放进度。</p>
+          <button id="reset-anonymous-device" type="button" class="settings-secondary">更换匿名设备</button>
+          <p id="identity-reset-status" class="settings-hint" role="status">尚未手动更换匿名设备</p>
+        </section>
         <div class="settings-actions">
           <button type="submit" class="settings-primary">保存设置</button>
           <button id="preheat-now" type="button" class="settings-secondary">立即预热</button>

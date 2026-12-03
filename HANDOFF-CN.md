@@ -9,6 +9,16 @@
 
 ## 当前状态
 
+### 2026-12-04：网页剧集详情调用链与原生客户端对齐
+
+- 用户报告：Android/iOS 更换匿名身份后已恢复播放，但 Cloudflare 与 N1 Web 仍有故障。
+- 源码对照：原生 Android/iOS 详情页使用 `GetSeries` + `ListEpisodes`；原 N1 Web `seriesDetail` handler 仍用 `GetSeriesBatch`。
+- 已提交代码：`eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`。N1 Web 详情 handler 现先调用 `GetSeries`，再调用 `ListEpisodes`，保留 `{series, episodes}` JSON contract。
+- 错误处理对齐 Android：若仅分集请求返回 `sdk.ErrAnonymousLimited`，保留 series 并返回空 episodes；剧集详情自身失败、网络/限流/验证等其他分集错误仍向上层返回，不会伪装成空列表。
+- 新增 Go 单测覆盖调用顺序、响应字段、匿名空分集容错、其他分集错误传播、剧集缺失时跳过分集调用。
+- 原 `series-detail` API 缓存 TTL 为 24 小时；缓存保存在 N1 服务进程内存。部署新二进制时应重启服务，进程重启会清空旧 API cache。当前尚未构建 Release 或安装到 N1。
+- 本次代码提交不等于 N1 已更新。用户需在 Release 发布后通过既有更新器升级，再用原失败作品检查详情、分集和播放；需要真实 HTTP/SDK trace 才能判定问题是否解决。
+
 - **0.1.32 目标（2026-12-03）**：Go SDK 固定升级到自有 openhongguo v1.0.5，并新增 N1 服务进程级手动匿名身份更换；播放接口遇到 HTTP 200 + 业务码 110001 时，SDK 保留既有有上限的自动身份轮换；手动 ResetDevice 采用失败回滚。非播放 API 同码不触发自动轮换。
 - 本轮只更新维护仓库代码、Go 测试和 ARM64/AMD64 Release；GitHub Release 不会自动替换 N1 上的 /usr/bin/beixiaoguo。发布后需通过既有 N1 更新脚本/更新器安装新二进制，并在真实 N1 上复测原失败剧集。
 - 用户报告的共同错误在 Android trace 中已确认是播放详情接口业务错误（HTTP 200、125-byte JSON、110001），不是媒体 CDN Range/CENC 阶段；N1 此前版本仍锁定 v1.0.3，尚未实测 0.1.31 二进制。

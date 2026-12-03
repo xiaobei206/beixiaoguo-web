@@ -1,3 +1,10 @@
+## 0.1.32 维护修复 — N1 Web 详情接口对齐原生 SDK 调用链（2026-12-04）
+
+- 提交 `eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`：`internal/api/server.go` 的详情 handler 从 `GetSeriesBatch` 改为 `GetSeries` + `ListEpisodes`，响应仍为 `{series, episodes}`。
+- 与 Android 行为一致：仅 `ListEpisodes` 的 `sdk.ErrAnonymousLimited` 被转为保留系列详情、空分集列表；其他错误继续传播。
+- `internal/api/server_test.go` 新增 Go 回归测试，覆盖请求顺序、结果、匿名空分集、其他错误和缺失系列。
+- 需要 CI 验证 Go test 与 ARM64/AMD64 交叉编译；本次代码提交不表示 Release 已发布或 N1 已升级。部署更新时要重启服务，让旧进程内存缓存随进程退出而清空。
+
 ## 0.1.32 — openhongguo v1.0.5 与 N1 手动匿名身份更换（2026-12-03）
 
 - Go SDK require/replace 精确升级到自有 `openhongguo v1.0.5`（commit `d8b8fcf706bcf711c43d6b29d4556096ca8f6e28`）。

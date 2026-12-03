@@ -95,6 +95,7 @@ func newHandler(client *sdk.Client, version string, logger *log.Logger, startPre
 	mux.HandleFunc("GET /api/v1/settings", s.handleSettings)
 	mux.HandleFunc("PUT /api/v1/settings", s.handleSettings)
 	mux.HandleFunc("POST /api/v1/preheat/run", s.preheatRun)
+	mux.HandleFunc("POST /api/v1/identity/reset", s.resetAnonymousIdentity)
 	mux.HandleFunc("POST /api/v1/playback/activity", s.playbackActivity)
 	mux.HandleFunc("GET /api/v1/discover", s.discover)
 	mux.HandleFunc("GET /api/v1/search", s.search)
@@ -171,6 +172,21 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, PUT")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) resetAnonymousIdentity(w http.ResponseWriter, r *http.Request) {
+	if err := s.client.ResetDevice(r.Context()); err != nil {
+		s.logger.Printf("manual anonymous identity reset failed scope=n1-service-process error_type=%T", err)
+		writeError(w, http.StatusBadGateway, "IDENTITY_RESET_FAILED",
+			"匿名身份更换失败；SDK 已尝试保留原身份，请检查网络后重试。", "")
+		return
+	}
+	s.logger.Print("manual anonymous identity reset succeeded scope=n1-service-process")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"scope": "n1-service-process",
+		"message": "已更换当前 N1 服务进程的匿名身份；连接到此进程的其他浏览器也会使用新身份。",
+	})
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {

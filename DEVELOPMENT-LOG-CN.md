@@ -1,4 +1,13 @@
-## 0.1.35 — 修复 N1 网页仍显示 0.1.28（2026-12-04，Release 待完成）
+## 0.1.35 — 修正 N1 网页仍显示 0.1.28（2026-12-04，正式 Release 已发布）
+
+- 用户已安装 v0.1.34，但网页仍显示 0.1.28。源码复核确认 `internal/webui/index.html` 的 CSS/JS 查询参数及页脚仍硬编码为 0.1.28；`cmd/beixiaoguo/main.go` 的本地默认值仍为 0.1.32（正式构建虽由 ldflags 覆盖，但回退构建信息也不统一）。
+- v0.1.35 将 HTML 页脚、CSS/JS cache key、Go 默认版本和根目录 VERSION 统一到 0.1.35。
+- `scripts/check-ui-startup.mjs` 检查 HTML 页脚、CSS/JS cache key、Go 默认版本必须与 VERSION 相同，防止再次出现“二进制已升级、网页仍显示旧版本”。
+- 首次 CI 因测试脚本仍有三条旧的 `0.1.28` 硬编码断言而失败；已将其替换为动态 VERSION 检查。修正后的 CI Run [#47162698675](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47162698675) 和 Release Run [#47162698766](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47162698766) 均成功。
+- 正式 Release：[v0.1.35](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.35)。N1 ARM64 包 `beixiaoguo-v0.1.35-linux-arm64`；另附 AMD64 包和 SHA256SUMS。
+- 安装 v0.1.35 后需重启服务；网页页脚与 `/api/v1/health` 的 version 均应显示 0.1.35。
+
+
 
 - 用户已安装 v0.1.34，但网页仍显示 0.1.28。源码复核确认 `internal/webui/index.html` 的 CSS/JS 查询参数及页脚版本仍硬编码为 0.1.28；`cmd/beixiaoguo/main.go` 的本地默认值仍为 0.1.32（正式构建虽由 ldflags 覆盖，但回退构建信息也不统一）。
 - 本版将静态 HTML 的页脚和 CSS/JS cache key 更新到 0.1.35，Go 默认版本同步为 0.1.35，根目录 VERSION 提升到 0.1.35。
@@ -13,13 +22,6 @@
 - Release workflow [#47160411449](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411449) 成功；CI [#47160411452](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411452) 成功。Go tests、JS/UI/Shell smoke、Linux AMD64/ARM64 构建与资产发布通过。
 - 正式资产：[GitHub Release v0.1.34](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.34)；ARM64 `beixiaoguo-v0.1.34-linux-arm64`、AMD64 `beixiaoguo-v0.1.34-linux-amd64`、SHA256SUMS。
 - 版本发布不代表 N1 已安装；待通过现有更新器升级并重启服务，再对原问题剧集进行真实验收。
-
-## 0.1.34 — N1 Web 单剧详情接口修复（2026-12-04，Release 待生成）
-
-- 本版基于代码提交 `eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`：详情读取改用 `GetSeries` + `ListEpisodes`，与原生客户端调用链一致。
-- 仅在分集请求 `sdk.ErrAnonymousLimited` 时返回系列详情及空分集；其他错误传播。新增 Go 测试覆盖请求顺序、响应结构、匿名空分集、其他错误和 series missing。
-- 代码提交 CI Run [#47159272190](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47159272190) 已成功；交接文档提交 CI Run [#47159577505](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47159577505) 已成功。
-- 本次更新 VERSION 并修订 Release notes；Release workflow 会再次运行 Go tests、双架构构建和资产发布。发布后仍须使用 N1 更新器安装并实测，Release 不代表设备已更新。
 
 ## 0.1.32 维护修复 — N1 Web 详情接口对齐原生 SDK 调用链（2026-12-04）
 

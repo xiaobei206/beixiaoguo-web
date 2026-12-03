@@ -9,9 +9,12 @@
 
 ## 当前状态
 
-- **v0.1.35（待 Release）**：修复上一版遗漏的网页版本号与静态资源缓存键（原 HTML 仍写 0.1.28），同步 Go 默认版本，并增加 UI smoke 强制校验页脚 / JS / CSS / Go default 与 VERSION 一致。Release 将重新生成 ARM64/AMD64 安装包；升级后应确认页脚和 `/api/v1/health` 均报告 0.1.35。
+- **v0.1.35 已正式发布**：修复 v0.1.34 二进制已升级但内嵌 HTML 仍显示 0.1.28 的遗漏；页脚、CSS/JS 缓存键、Go 默认版本及根目录 VERSION 已统一到 0.1.35。UI smoke 新增动态一致性检查。
+  - CI [#47162698675](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47162698675) 与 Release [#47162698766](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47162698766) 均成功。
+  - [v0.1.35 Release](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.35)；N1 ARM64 包：[beixiaoguo-v0.1.35-linux-arm64](https://github.com/xiaobei206/beixiaoguo-web/releases/download/v0.1.35/beixiaoguo-v0.1.35-linux-arm64)，校验文件：[SHA256SUMS](https://github.com/xiaobei206/beixiaoguo-web/releases/download/v0.1.35/beixiaoguo-v0.1.35-SHA256SUMS.txt)。
+  - 用户需通过现有 N1 更新器安装 v0.1.35 并重启服务；安装后网页页脚和 `/api/v1/health` 的 `version` 应都为 0.1.35。若二者不一致，优先核查浏览器所连服务和运行中的二进制。
 
-- **v0.1.34 已正式发布（网页标记有遗漏）**：Release workflow Run [#47160411449](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411449) 成功；独立 CI Run [#47160411452](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411452) 成功。正式 Release：[v0.1.34](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.34)。ARM64/AMD64 与 SHA256 资产均已发布。**仍未安装到 N1**；安装后需重启服务并真实验收。
+- **v0.1.34 已正式发布（旧包的网页标记仍为 0.1.28，已由 v0.1.35 修正）**：Release workflow Run [#47160411449](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411449) 成功；独立 CI Run [#47160411452](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411452) 成功。正式 Release：[v0.1.34](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.34)。ARM64/AMD64 与 SHA256 资产均已发布。用户已报告安装 v0.1.34；该版本静态 HTML 仍写 0.1.28，现应升级至 v0.1.35。
 
 ### 2026-12-04：网页剧集详情调用链与原生客户端对齐
 
@@ -20,8 +23,8 @@
 - 已提交代码：`eb4dc1cc7237c96ef73a39c4ce4393ac8e9c876a`；该代码提交的 CI Run [#47159272190](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47159272190) 已成功，交接文档提交 CI Run [#47159577505](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47159577505) 也已成功。N1 Web 详情 handler 现先调用 `GetSeries`，再调用 `ListEpisodes`，保留 `{series, episodes}` JSON contract。
 - 错误处理对齐 Android：若仅分集请求返回 `sdk.ErrAnonymousLimited`，保留 series 并返回空 episodes；剧集详情自身失败、网络/限流/验证等其他分集错误仍向上层返回，不会伪装成空列表。
 - 新增 Go 单测覆盖调用顺序、响应字段、匿名空分集容错、其他分集错误传播、剧集缺失时跳过分集调用。
-- 原 `series-detail` API 缓存 TTL 为 24 小时；缓存保存在 N1 服务进程内存。部署新二进制时应重启服务，进程重启会清空旧 API cache。当前尚未构建 Release 或安装到 N1。
-- 本次代码提交不等于 N1 已更新。用户需在 Release 发布后通过既有更新器升级，再用原失败作品检查详情、分集和播放；需要真实 HTTP/SDK trace 才能判定问题是否解决。
+- 原 `series-detail` API 缓存 TTL 为 24 小时；缓存保存在 N1 服务进程内存。部署新二进制时应重启服务，进程重启会清空旧 API cache。
+- v0.1.34 的代码修复已发布并由用户安装，但前端页脚和资源缓存键漏同步；v0.1.35 已补齐。用户升级至 v0.1.35 后，应先核对 `/api/v1/health` 的 `version` 与网页页脚均为 0.1.35，再用原失败作品检查详情、分集和播放。
 
 - **0.1.32 目标（2026-12-03）**：Go SDK 固定升级到自有 openhongguo v1.0.5，并新增 N1 服务进程级手动匿名身份更换；播放接口遇到 HTTP 200 + 业务码 110001 时，SDK 保留既有有上限的自动身份轮换；手动 ResetDevice 采用失败回滚。非播放 API 同码不触发自动轮换。
 - 本轮只更新维护仓库代码、Go 测试和 ARM64/AMD64 Release；GitHub Release 不会自动替换 N1 上的 /usr/bin/beixiaoguo。发布后需通过既有 N1 更新脚本/更新器安装新二进制，并在真实 N1 上复测原失败剧集。

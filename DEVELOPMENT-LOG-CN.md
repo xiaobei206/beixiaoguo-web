@@ -1,3 +1,11 @@
+## 0.1.32 — openhongguo v1.0.5 与 N1 手动匿名身份更换（2026-12-03）
+
+- Go SDK require/replace 精确升级到自有 `openhongguo v1.0.5`（commit `d8b8fcf706bcf711c43d6b29d4556096ca8f6e28`）。
+- 设置页新增手动更换匿名身份入口，后端 POST `/api/v1/identity/reset` 调用当前 N1 服务进程的 SDK `ResetDevice`。
+- 身份作用域是整个 N1 服务进程：所有连接同一进程的浏览器会话都将使用新身份；不清除浏览器 localStorage 的收藏、历史和播放进度。
+- SDK 注册失败时恢复旧匿名档案；服务端日志仅记录操作结果和错误类型，不记录完整匿名身份。
+- CI/Release 需验证 Go 测试、浏览器启动/设置 smoke、shell 语法和 Linux AMD64/ARM64 编译；发布不等于已更新 N1 实机。
+
 ## 0.1.31 — openhongguo v1.0.4 播放业务码 110001 身份恢复（2026-12-03）
 
 - Go SDK require/replace 均升级到自有正式 openhongguo v1.0.4；播放接口返回 HTTP 200 + 业务码 110001 时，SDK 默认在两次 device reset 上限内重新注册匿名 Profile 并重试。

@@ -9,7 +9,7 @@
 
 ## 当前状态
 
-- **0.1.31 目标（2026-12-03）**：Go SDK 固定升级到自有 openhongguo v1.0.4；播放接口遇到 HTTP 200 + 业务码 110001 时，SDK 默认按最多 2 次 device reset 轮换匿名 Profile 并重试。非播放 API 同码不触发轮换。
+- **0.1.32 目标（2026-12-03）**：Go SDK 固定升级到自有 openhongguo v1.0.5，并新增 N1 服务进程级手动匿名身份更换；播放接口遇到 HTTP 200 + 业务码 110001 时，SDK 保留既有有上限的自动身份轮换；手动 ResetDevice 采用失败回滚。非播放 API 同码不触发自动轮换。
 - 本轮只更新维护仓库代码、Go 测试和 ARM64/AMD64 Release；GitHub Release 不会自动替换 N1 上的 /usr/bin/beixiaoguo。发布后需通过既有 N1 更新脚本/更新器安装新二进制，并在真实 N1 上复测原失败剧集。
 - 用户报告的共同错误在 Android trace 中已确认是播放详情接口业务错误（HTTP 200、125-byte JSON、110001），不是媒体 CDN Range/CENC 阶段；N1 此前版本仍锁定 v1.0.3，尚未实测 0.1.31 二进制。
 

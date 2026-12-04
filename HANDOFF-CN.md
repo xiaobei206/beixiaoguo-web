@@ -9,10 +9,10 @@
 
 ## 当前状态
 
-- **v0.1.35 已正式发布**：修复 v0.1.34 二进制已升级但内嵌 HTML 仍显示 0.1.28 的遗漏；页脚、CSS/JS 缓存键、Go 默认版本及根目录 VERSION 已统一到 0.1.35。UI smoke 新增动态一致性检查。
-  - CI [#47162698675](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47162698675) 与 Release [#47162698766](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47162698766) 均成功。
-  - [v0.1.35 Release](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.35)；N1 ARM64 包：[beixiaoguo-v0.1.35-linux-arm64](https://github.com/xiaobei206/beixiaoguo-web/releases/download/v0.1.35/beixiaoguo-v0.1.35-linux-arm64)，校验文件：[SHA256SUMS](https://github.com/xiaobei206/beixiaoguo-web/releases/download/v0.1.35/beixiaoguo-v0.1.35-SHA256SUMS.txt)。
-  - 用户需通过现有 N1 更新器安装 v0.1.35 并重启服务；安装后网页页脚和 `/api/v1/health` 的 `version` 应都为 0.1.35。若二者不一致，优先核查浏览器所连服务和运行中的二进制。
+- **v0.1.36 已正式发布（openhongguo v1.0.6）**：Go module 与 replace 指令均固定到自有 SDK v1.0.6；静态页脚、CSS/JS cache key、Go 默认版本及根目录 VERSION 统一为 0.1.36。详情/排行/弹幕签名映射和 VideoTab 优先播放、有界回退由 SDK v1.0.6 提供。
+  - CI [#47256817221](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47256817221) 与 Release [#47256817267](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47256817267) 均成功。
+  - [v0.1.36 Release](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.36)；N1 ARM64 包：[beixiaoguo-v0.1.36-linux-arm64](https://github.com/xiaobei206/beixiaoguo-web/releases/download/v0.1.36/beixiaoguo-v0.1.36-linux-arm64)，AMD64 包：[beixiaoguo-v0.1.36-linux-amd64](https://github.com/xiaobei206/beixiaoguo-web/releases/download/v0.1.36/beixiaoguo-v0.1.36-linux-amd64)，校验文件：[SHA256SUMS](https://github.com/xiaobei206/beixiaoguo-web/releases/download/v0.1.36/beixiaoguo-v0.1.36-SHA256SUMS.txt)。
+  - 安装到 N1 需通过现有更新器替换服务二进制并重启；随后核对网页页脚和 `/api/v1/health` 的 version 都是 0.1.36。GitHub Release 不会自动替换 N1 上已安装的程序。
 
 - **v0.1.34 已正式发布（旧包的网页标记仍为 0.1.28，已由 v0.1.35 修正）**：Release workflow Run [#47160411449](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411449) 成功；独立 CI Run [#47160411452](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47160411452) 成功。正式 Release：[v0.1.34](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.34)。ARM64/AMD64 与 SHA256 资产均已发布。用户已报告安装 v0.1.34；该版本静态 HTML 仍写 0.1.28，现应升级至 v0.1.35。
 

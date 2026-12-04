@@ -1,3 +1,10 @@
+## 0.1.37 — 固定 openhongguo v1.0.7（2026-12-04）
+
+- 更新 `go.mod` 的 require/replace 到自有 `openhongguo v1.0.7`，精确源码 commit `d4080728a1ee077ac776314e3a33b9d9b39b1146`。
+- Go 默认版本、根目录 VERSION、静态页脚以及 CSS/JS 缓存参数统一到 0.1.37。
+- 保留已有 N1 详情/分集调用链与缓存、预热、CENC/Range、电视接力实现；此次仅同步 Core SDK 和版本信息。
+- CI/Release 与 N1 实机安装结果待本次执行后补录；Release 不等于 N1 已安装。
+
 ## 0.1.35 — 修正 N1 网页仍显示 0.1.28（2026-12-04，正式 Release 已发布）
 
 - 用户已安装 v0.1.34，但网页仍显示 0.1.28。源码复核确认 `internal/webui/index.html` 的 CSS/JS 查询参数及页脚仍硬编码为 0.1.28；`cmd/beixiaoguo/main.go` 的本地默认值仍为 0.1.32（正式构建虽由 ldflags 覆盖，但回退构建信息也不统一）。

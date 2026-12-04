@@ -9,6 +9,11 @@
 
 ## 当前状态
 
+- **v0.1.37 / openhongguo v1.0.7 升级候选**：主线 Go module 已固定到自有 SDK commit `d4080728a1ee077ac776314e3a33b9d9b39b1146`；同步网页页脚、CSS/JS 缓存参数、Go 默认版本及根目录 VERSION。CI、Release 和 N1 实机安装尚待本次执行确认。
+  - SDK v1.0.7 将 MiniReel 播放身份与片库身份隔离，并采用独立两小时缓存；播放路由可在符合条件的身份错误下刷新独立播放身份，不清除目录数据。
+  - 不改变已有 GetSeries + ListEpisodes 详情链路和匿名分集空结果容错。
+  - 发布后仍需经 N1 现有更新器升级、重启服务，核对网页页脚与 `/api/v1/health` 的版本，并用原失败作品实测详情、分集和播放。
+
 - **v0.1.36 已正式发布（openhongguo v1.0.6）**：Go module 与 replace 指令均固定到自有 SDK v1.0.6；静态页脚、CSS/JS cache key、Go 默认版本及根目录 VERSION 统一为 0.1.36。详情/排行/弹幕签名映射和 VideoTab 优先播放、有界回退由 SDK v1.0.6 提供。
   - CI [#47256817221](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47256817221) 与 Release [#47256817267](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47256817267) 均成功。
   - [v0.1.36 Release](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.36)；N1 ARM64 包：[beixiaoguo-v0.1.36-linux-arm64](https://github.com/xiaobei206/beixiaoguo-web/releases/download/v0.1.36/beixiaoguo-v0.1.36-linux-arm64)，AMD64 包：[beixiaoguo-v0.1.36-linux-amd64](https://github.com/xiaobei206/beixiaoguo-web/releases/download/v0.1.36/beixiaoguo-v0.1.36-linux-amd64)，校验文件：[SHA256SUMS](https://github.com/xiaobei206/beixiaoguo-web/releases/download/v0.1.36/beixiaoguo-v0.1.36-SHA256SUMS.txt)。

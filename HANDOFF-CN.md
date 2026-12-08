@@ -9,10 +9,11 @@
 
 ## 当前状态
 
-- **v0.1.37 / openhongguo v1.0.7 升级候选**：主线 Go module 已固定到自有 SDK commit `d4080728a1ee077ac776314e3a33b9d9b39b1146`；同步网页页脚、CSS/JS 缓存参数、Go 默认版本及根目录 VERSION。CI、Release 和 N1 实机安装尚待本次执行确认。
-  - SDK v1.0.7 将 MiniReel 播放身份与片库身份隔离，并采用独立两小时缓存；播放路由可在符合条件的身份错误下刷新独立播放身份，不清除目录数据。
-  - 不改变已有 GetSeries + ListEpisodes 详情链路和匿名分集空结果容错。
-  - 发布后仍需经 N1 现有更新器升级、重启服务，核对网页页脚与 `/api/v1/health` 的版本，并用原失败作品实测详情、分集和播放。
+- **v0.1.38 / openhongguo v1.0.8 发布候选（本次）**：Go require/replace 已更新到自有 SDK v1.0.8（tag commit `b529a8ca3d40e275f5336604fdd35dffed0646af`）；同步网页页脚、CSS/JS 缓存参数、Go 默认版本及根目录 VERSION。正式 Release、CI 与 N1 实机安装需以本次 Actions/Release 结果复核。
+  - SDK v1.0.8 增加 HEVC VPS/DPB 感知的 level 归一化，避免高参考帧 HEVC 流因 level 低估而无法解码。
+  - 保留 MiniReel 独立播放身份、两小时缓存、V5 VideoTab 优先/有界回退、详情/分集链路、CENC/Range、缓存、预热和电视接力。
+  - GitHub Release 不代表 N1 已安装；发布后仍须通过更新器替换 ARM64 二进制、重启，并核对网页页脚与 `/api/v1/health` 的版本，使用原失败内容实测。
+
 
 - **v0.1.36 已正式发布（openhongguo v1.0.6）**：Go module 与 replace 指令均固定到自有 SDK v1.0.6；静态页脚、CSS/JS cache key、Go 默认版本及根目录 VERSION 统一为 0.1.36。详情/排行/弹幕签名映射和 VideoTab 优先播放、有界回退由 SDK v1.0.6 提供。
   - CI [#47256817221](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47256817221) 与 Release [#47256817267](https://github.com/xiaobei206/beixiaoguo-web/actions/runs/47256817267) 均成功。

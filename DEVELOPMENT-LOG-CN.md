@@ -1,6 +1,6 @@
 ## 0.1.38 — 同步 openhongguo v1.0.8 HEVC DPB 修复（2026-12-08）
 
-- Go module 的 require/replace 精确固定到自有 `openhongguo v1.0.8`（tag commit `b529a8ca3d40e275f5336604fdd35dffed0646af`），不跟随滚动 main。
+- Go module 的 require/replace 精确固定到自有 `openhongguo v1.0.8`（tag commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`），不跟随滚动 main。
 - 同步 SDK HEVC VPS/DPB 感知 level 归一化修复：level 选择同时考虑画面尺寸、帧率和 VPS 声明的 DPB 容量，避免参考帧需求较高的 1080p 流被错误降级。
 - SDK 的 MiniReel 独立播放身份、两小时缓存、V5 VideoTab 优先与有界回退继续保留；N1 Web 的详情/分集调用链、CENC/Range、图片 RAM/闪存缓存、预热和 TV 接力不变。
 - Go 单测、浏览器 JS/UI smoke、Shell 语法及 Linux AMD64/ARM64 交叉编译由本次 Release workflow 重新验证。

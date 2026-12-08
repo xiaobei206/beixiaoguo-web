@@ -9,7 +9,7 @@
 
 ## 当前状态
 
-- **v0.1.38 / openhongguo v1.0.8 发布候选（本次）**：Go require/replace 已更新到自有 SDK v1.0.8（tag commit `b529a8ca3d40e275f5336604fdd35dffed0646af`）；同步网页页脚、CSS/JS 缓存参数、Go 默认版本及根目录 VERSION。正式 Release、CI 与 N1 实机安装需以本次 Actions/Release 结果复核。
+- **v0.1.38 / openhongguo v1.0.8 发布候选（本次）**：Go require/replace 已更新到自有 SDK v1.0.8（tag commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`）；同步网页页脚、CSS/JS 缓存参数、Go 默认版本及根目录 VERSION。正式 Release、CI 与 N1 实机安装需以本次 Actions/Release 结果复核。
   - SDK v1.0.8 增加 HEVC VPS/DPB 感知的 level 归一化，避免高参考帧 HEVC 流因 level 低估而无法解码。
   - 保留 MiniReel 独立播放身份、两小时缓存、V5 VideoTab 优先/有界回退、详情/分集链路、CENC/Range、缓存、预热和电视接力。
   - GitHub Release 不代表 N1 已安装；发布后仍须通过更新器替换 ARM64 二进制、重启，并核对网页页脚与 `/api/v1/health` 的版本，使用原失败内容实测。

@@ -130,7 +130,19 @@ func New(client *sdk.Client, logger *log.Logger) *Service {
 	}
 	return &Service{
 		client:      client,
-		httpClient:  &http.Client{Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) // Prepare resolves playback and keeps the CDN URL and CENC key server-side.
+		httpClient:  &http.Client{Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }},
+		logger:      logger,
+		validateURL: validatePublicURL,
+		sessions:       make(map[string]*playbackSession),
+		streams:        make(chan struct{}, maxMediaStreams),
+		playingClients: make(map[string]time.Time),
+		idleGrace:      3 * time.Minute,
+	}
+}
+
+// Prepare resolves an episode's playback model and returns a same-origin media URL.
+// CDN URLs and CENC key material remain server-side.
+// Prepare resolves playback and keeps the CDN URL and CENC key server-side.
 func (s *Service) Prepare(ctx context.Context, episodeID, quality string) (*PlayInfo, error) {
 	resolved, err := s.resolvePlayback(ctx, episodeID, quality)
 	if err != nil {
@@ -299,24 +311,6 @@ func clearBytes(value []byte) {
 	for i := range value {
 		value[i] = 0
 	}
-}
-(stream),
-		expiresAt: expires,
-	}
-	s.storeSession(token, session)
-
-	return &PlayInfo{
-		EpisodeID:       episodeID,
-		Source:          "/api/v1/media/" + token,
-		Quality:         session.quality,
-		Codec:           stream.Codec,
-		Width:           stream.Width,
-		Height:          stream.Height,
-		DurationSeconds: pb.DurationSeconds,
-		Available:       available,
-		Protected:       protected,
-		ExpiresAt:       expires,
-	}, nil
 }
 
 func chooseStream(streams []model.Stream, requested string) (model.Stream, []QualityOption, error) {

@@ -54,8 +54,6 @@ jobs:
           sh -n scripts/install-n1.sh
           sh -n scripts/beixiaoguo.init
           sh -n scripts/beixiaoguo-watchdog.sh
-          sh -n scripts/beixiaoguo.init
-          sh -n scripts/beixiaoguo-watchdog.sh
       - name: Build release assets
         env:
           VERSION: ${{ steps.meta.outputs.version }}

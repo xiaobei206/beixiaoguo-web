@@ -139,23 +139,23 @@ restore_previous() {
   [ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" stop >/dev/null 2>&1 || true
   stop_old_processes
   if [ -f "${WORK_DIR}/previous.init" ]; then
-    cp "${WORK_DIR}/previous.init" "${INIT_SCRIPT}.rollback.$"
-    chmod 755 "${INIT_SCRIPT}.rollback.$"
-    mv -f "${INIT_SCRIPT}.rollback.$" "$INIT_SCRIPT"
+    cp "${WORK_DIR}/previous.init" "${INIT_SCRIPT}.rollback.$$"
+    chmod 755 "${INIT_SCRIPT}.rollback.$$"
+    mv -f "${INIT_SCRIPT}.rollback.$$" "$INIT_SCRIPT"
   else
     rm -f "$INIT_SCRIPT"
   fi
   if [ -f "${WORK_DIR}/previous.watchdog" ]; then
-    cp "${WORK_DIR}/previous.watchdog" "${WATCHDOG_BIN}.rollback.$"
-    chmod 755 "${WATCHDOG_BIN}.rollback.$"
-    mv -f "${WATCHDOG_BIN}.rollback.$" "$WATCHDOG_BIN"
+    cp "${WORK_DIR}/previous.watchdog" "${WATCHDOG_BIN}.rollback.$$"
+    chmod 755 "${WATCHDOG_BIN}.rollback.$$"
+    mv -f "${WATCHDOG_BIN}.rollback.$$" "$WATCHDOG_BIN"
   else
     rm -f "$WATCHDOG_BIN"
   fi
   if [ -f "${WORK_DIR}/previous" ]; then
-    cp "${WORK_DIR}/previous" "${APP_BIN}.rollback.$"
-    chmod 755 "${APP_BIN}.rollback.$"
-    mv -f "${APP_BIN}.rollback.$" "$APP_BIN"
+    cp "${WORK_DIR}/previous" "${APP_BIN}.rollback.$$"
+    chmod 755 "${APP_BIN}.rollback.$$"
+    mv -f "${APP_BIN}.rollback.$$" "$APP_BIN"
     if [ -x "$INIT_SCRIPT" ] && [ -x "$WATCHDOG_BIN" ]; then
       "$INIT_SCRIPT" enable >/dev/null 2>&1 || true
       "$INIT_SCRIPT" start >/dev/null 2>&1 || true

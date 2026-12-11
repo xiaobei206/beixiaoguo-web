@@ -143,6 +143,7 @@ restore_previous() {
     chmod 755 "${INIT_SCRIPT}.rollback.$$"
     mv -f "${INIT_SCRIPT}.rollback.$$" "$INIT_SCRIPT"
   else
+    [ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" disable >/dev/null 2>&1 || true
     rm -f "$INIT_SCRIPT"
   fi
   if [ -f "${WORK_DIR}/previous.watchdog" ]; then
@@ -222,7 +223,7 @@ fi
 rm -f "$LEGACY_BIN"
 say "贝小果 v${VERSION} 已启动，且已注册开机自启。"
 say "程序位置：$APP_BIN（重启后保留）"
-say "访问地址：http://N1_IP:8780"
+say "访问地址：http://N1_IP:${PORT}"
 say "健康检查：$HEALTH"
 say "服务状态：$INIT_SCRIPT status"
 say "查看日志：logread | grep -i beixiaoguo（OpenWrt RAM 日志）"

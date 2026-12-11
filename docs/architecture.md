@@ -40,6 +40,7 @@
 | GET | \`/api/v1/new-releases\` | 新剧上线日历 |
 | GET | \`/api/v1/rank\` | 短剧排行榜 |
 | GET | \`/api/v1/series/{id}\` | 短剧详情 |
+| GET | \`/api/v1/series/{id}/detail\` | 短剧详情与分集组合响应 |
 | GET | \`/api/v1/series/{id}/episodes\` | 分集列表 |
 | GET | `/api/v1/series/{id}/seasons` | 多季合集及季列表 |
 | GET | `/api/v1/play/{episodeID}?quality=` | 解析播放模型并创建短时媒体会话 |
@@ -48,16 +49,17 @@
 | GET | `/api/v1/tv/devices` | mDNS 搜索 hongguoTV protocol v1 设备 |
 | GET / PUT | `/api/v1/settings` | 运行时缓存与预热设置、状态和统计 |
 | POST | `/api/v1/preheat/run` | 手动触发一次后台预热 |
+| POST | `/api/v1/identity/reset` | 更换当前进程的匿名身份 |
 | POST | `/api/v1/playback/activity` | 浏览器播放心跳，协调后台预热 |
 | POST | `/api/v1/tv/handoff` | 将剧集、集数和播放位置交给指定电视 |
 
-多季详情通过 `/api/v1/series/{id}/seasons` 调用 SDK `Seasons` 取得合集全部季；季列表独立异步加载，当前季高亮，有剧集的其他季可切换到对应详情，无可用剧集的季置灰。季数据在进程 RAM 中缓存 20 分钟。
+多季详情通过 `/api/v1/series/{id}/seasons` 调用 SDK `Seasons` 取得合集全部季；季列表独立异步加载，当前季高亮，有剧集的其他季可切换到对应详情，无可用剧集的季置灰。季数据在进程 RAM 中缓存 24 小时。
 
 前端收藏保存在当前浏览器的 localStorage，不上传到 N1；不同设备的收藏暂不互通。列表/详情/分集文字数据只放在 N1 RAM API 缓存，不建立永久剧情数据库；服务重启后由启动预热重新获取。页面过期时先尝试刷新，刷新失败仍可返回旧列表作为备用。浏览器页面切换保留每个列表、分页游标和滚动位置。
 
 ## SDK
 
-依赖固定到 \`xiaobei206/openhongguo\` Fork 的提交 \`bc620c4678c1\`。Go module 内部声明路径仍为 \`github.com/beilunyang/openhongguo\`，因此使用 go.mod replace 指向该 Fork。
+依赖固定到自有 \`xiaobei206/openhongguo v1.0.8\`，tag commit 为 \`1868fed07a6cbeb72fbef76d0730d89d7476ecde\`。Go module 内部声明路径仍为 \`github.com/beilunyang/openhongguo\`，因此使用 go.mod replace 指向该 Fork.
 
 ## 视频播放链路（第一版已接通）
 

@@ -263,8 +263,10 @@ func TestIsCrossSiteMutation(t *testing.T) {
 		want bool
 	}{
 		{name: "same-origin", method: http.MethodPost, host: "n1.local:8780", origin: "http://n1.local:8780", fetchSite: "same-origin", want: false},
+		{name: "reverse-proxy-https-origin-to-http-backend", method: http.MethodPost, host: "n1.local:8780", origin: "https://n1.local:8780", fetchSite: "same-origin", want: false},
 		{name: "cross-origin-same-site", method: http.MethodPost, host: "n1.local:8780", origin: "http://other.n1.local:8780", fetchSite: "same-site", want: true},
 		{name: "cross-site-fetch", method: http.MethodPost, host: "n1.local:8780", fetchSite: "cross-site", want: true},
+		{name: "invalid-javascript-origin", method: http.MethodPost, host: "n1.local:8780", origin: "javascript:alert(1)", want: true},
 		{name: "get-is-read-only", method: http.MethodGet, host: "n1.local:8780", origin: "http://evil.local", fetchSite: "cross-site", want: false},
 	}
 	for _, test := range tests {

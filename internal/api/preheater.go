@@ -396,8 +396,8 @@ func (s *Server) preheatRank(ctx context.Context, target int) ([]string, error) 
 			break
 		}
 		if pageNo == 0 {
-			if strings.TrimSpace(page.Content) != "" {
-				content = strings.TrimSpace(page.Content)
+			if pageContent := strings.TrimSpace(page.Content); pageContent != "" && !strings.EqualFold(pageContent, "all") {
+				content = pageContent
 			}
 			if strings.TrimSpace(page.Board) != "" {
 				board = strings.TrimSpace(page.Board)

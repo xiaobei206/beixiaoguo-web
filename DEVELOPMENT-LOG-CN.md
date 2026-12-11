@@ -1,4 +1,13 @@
-## 0.1.40 — Route B 发布阻断与 N1 并发/缓存修复（2026-12-11，待 CI）
+## 0.1.41 — 修复媒体 Range 与 HTTPS 反代兼容性（2026-12-11，待 CI）
+
+- 媒体代理只对显式 Range 请求封顶 4 MiB；无 Range 的 HEAD 保持 200 和完整 Content-Length，并将上游单主机连接上限提升到 8。
+- CSRF Origin 校验允许明文 Go 后端接收同 Host 的 HTTP/HTTPS Origin，适配 HTTPS 反向代理；跨主机和无效 scheme 仍拒绝。
+- 修复 N1 首次安装失败时开机自启软链残留；安装成功提示按 BEIXIAOGUO_ADDR 显示端口。
+- stopPlayback 清理遗留 onerror/crossorigin；排行榜预热将默认 content=all 归一化为空值。
+- 更正 SDK 固定提交、季数据缓存时长、API 路由表和 RAM 图片缓存注释。
+- 当前为 PR #1 的 v0.1.41 修复候选，CI、正式 Release 和 N1 实机验收以本轮后续结果为准。
+
+## 0.1.40 — Route B 发布阻断与 N1 并发/缓存修复（2026-12-11，CI 已通过；未发布）
 
 - 将 Route B WASM 运行时和 CENC WASM 纳入 Release 构建，并新增 embed.FS 资产检查，避免正式二进制静默缺少资源。
 - 恢复设置弹窗 CSS；修复 API 过期缓存 stale-on-error 保留、查询参数规范化、排行榜默认榜单预热续页。
@@ -15,7 +24,7 @@
 - 播放设置新增浏览器本地路线选择。默认仍为 N1 兼容代理；Route B 仅在明确选择后向浏览器发放短时上游地址和 ClearKey，响应 no-store，不持久化密钥。
 - Route B 需要上游 CDN 支持浏览器 CORS Range；某设备或分集不兼容时可切回 N1 兼容代理。未选 Route B 时现有媒体代理行为保持不变。
 
-
+## 0.1.38 — 同步 openhongguo v1.0.8 HEVC DPB 修复（2026-12-08）
 
 - Go module 的 require/replace 精确固定到自有 `openhongguo v1.0.8`（tag commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`），不跟随滚动 main。
 - 同步 SDK HEVC VPS/DPB 感知 level 归一化修复：level 选择同时考虑画面尺寸、帧率和 VPS 声明的 DPB 容量，避免参考帧需求较高的 1080p 流被错误降级。

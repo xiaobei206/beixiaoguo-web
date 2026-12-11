@@ -148,11 +148,13 @@ func isCrossSiteMutation(r *http.Request) bool {
 		u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return true
 	}
-	expectedScheme := "http"
-	if r.TLS != nil {
-		expectedScheme = "https"
+	if !strings.EqualFold(u.Host, r.Host) {
+		return true
 	}
-	return !strings.EqualFold(u.Scheme, expectedScheme) || !strings.EqualFold(u.Host, r.Host)
+	if r.TLS != nil {
+		return !strings.EqualFold(u.Scheme, "https")
+	}
+	return !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")
 }
 
 func (s *Server) middleware(next http.Handler) http.Handler {

@@ -9,10 +9,10 @@
 
 ## 当前状态
 
-- **v0.1.40 修复候选正在 PR #1 中验证**：版本号提升至 0.1.40；已把 Release 漏编 WASM、设置 CSS 缺失、stale cache、分页缓存键、排行榜预热、mDNS、媒体 Range、Route B 取消与备用源、图片预取并发、CENC 只读、CSRF 与 N1 更新回滚纳入同一批修复。
+- **v0.1.41 修复候选正在 PR #1 中验证**：版本号提升至 0.1.41；除上一轮 v0.1.40 的 Route B、WASM 发布门禁、缓存/并发、CENC 只读、CSRF 与 N1 回滚修复外，本轮补齐 Range/HEAD 语义、HTTPS 反代 Origin、首装失败自启清理、播放器状态清理及排行榜默认筛选一致性。
 - PR #1：Route B 可选播放路线与本轮稳定性修复。当前仍为 open PR；未合并 main、未创建正式 Release、未安装到 N1。CI 需以最新提交对应的 GitHub Actions 结果为准。
 - v0.1.39 的 Route B 仍保持浏览器本地显式选择，默认使用 N1 兼容代理；Route B 依赖 CDN CORS Range。CF Next 的设备验证不能替代 N1 Web 的实机验收。
-- 发布后需通过现有 N1 更新器安装 ARM64 包并重启，再核对 /api/v1/health 与网页页脚均为 0.1.40；之后分别验收默认代理与 Route B 主源/备源。
+- 发布后需通过现有 N1 更新器安装 ARM64 包并重启，再核对 /api/v1/health 与网页页脚均为 0.1.41；之后分别验收默认代理与 Route B 主源/备源。
 
 
 

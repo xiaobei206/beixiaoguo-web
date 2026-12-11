@@ -335,9 +335,8 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 	raw = item.sourceURL
 	p.mu.Unlock()
 
-	// RAM expires after 12 hours, but the persistent image is valid for up
-	// to 30 days. Consult disk before going back to the CDN, avoiding repeated
-	// network transfers and flash writes for unchanged covers.
+	// RAM entries are evicted after the configured idle period. The persistent
+	// image cache may still contain this source, so consult disk before the CDN.
 	if p.disk != nil {
 		if body, contentType, ok := p.disk.load(item.sourceKey); ok {
 			etag := p.cacheRAM(item, body, contentType)

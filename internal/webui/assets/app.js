@@ -1053,6 +1053,8 @@
     const pipButton = $("#pip-hold-speed");
     if (pipButton) pipButton.hidden = true;
     if (!video) { clearMediaSession(); return; }
+    video.onerror = null;
+    video.removeAttribute("crossorigin");
     video.pause();
     video.removeAttribute("src");
     video.load();

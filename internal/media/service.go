@@ -119,9 +119,9 @@ func New(client *sdk.Client, logger *log.Logger) *Service {
 	transport := &http.Transport{
 		Proxy:                 nil,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          8,
-		MaxIdleConnsPerHost:   2,
-		MaxConnsPerHost:       3,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   6,
+		MaxConnsPerHost:       8,
 		IdleConnTimeout:       45 * time.Second,
 		TLSHandshakeTimeout:   8 * time.Second,
 		ResponseHeaderTimeout: 12 * time.Second,
@@ -520,9 +520,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Bound each response so a paused browser cannot hold an upstream stream
 	// and one of the small number of media slots indefinitely.
-	if requested.end-requested.start+1 > maxRangeChunkBytes {
+	if partial && requested.end-requested.start+1 > maxRangeChunkBytes {
 		requested.end = requested.start + maxRangeChunkBytes - 1
-		partial = true
 	}
 
 	var upstream *http.Response

@@ -264,7 +264,7 @@ func TestPlayInfoRouteBFieldsAreSerializedWhenSelected(t *testing.T) {
 	}
 }
 
-func TestServeHTTPBoundsUnrangedResponse(t *testing.T) {
+func TestServeHTTPBoundsRangedResponseAndPreservesUnrangedHead(t *testing.T) {
 	payload := bytes.Repeat([]byte("x"), int(maxRangeChunkBytes+128))
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var start, end int
@@ -293,18 +293,37 @@ func TestServeHTTPBoundsUnrangedResponse(t *testing.T) {
 		},
 		streams: make(chan struct{}, maxMediaStreams),
 	}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/media/test-token", nil)
-	req.SetPathValue("token", "test-token")
-	rec := httptest.NewRecorder()
-	service.ServeHTTP(rec, req)
-	if rec.Code != http.StatusPartialContent {
-		t.Fatalf("status = %d, want 206", rec.Code)
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/media/test-token", nil)
+	getReq.SetPathValue("token", "test-token")
+	getReq.Header.Set("Range", "bytes=0-")
+	getRec := httptest.NewRecorder()
+	service.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusPartialContent {
+		t.Fatalf("ranged GET status = %d, want 206", getRec.Code)
 	}
 	wantRange := fmt.Sprintf("bytes 0-%d/%d", maxRangeChunkBytes-1, len(payload))
-	if got := rec.Header().Get("Content-Range"); got != wantRange {
-		t.Fatalf("Content-Range = %q, want %q", got, wantRange)
+	if got := getRec.Header().Get("Content-Range"); got != wantRange {
+		t.Fatalf("ranged GET Content-Range = %q, want %q", got, wantRange)
 	}
-	if rec.Body.Len() != int(maxRangeChunkBytes) {
-		t.Fatalf("body size = %d, want %d", rec.Body.Len(), maxRangeChunkBytes)
+	if getRec.Body.Len() != int(maxRangeChunkBytes) {
+		t.Fatalf("ranged GET body size = %d, want %d", getRec.Body.Len(), maxRangeChunkBytes)
+	}
+
+	headReq := httptest.NewRequest(http.MethodHead, "/api/v1/media/test-token", nil)
+	headReq.SetPathValue("token", "test-token")
+	headRec := httptest.NewRecorder()
+	service.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK {
+		t.Fatalf("unranged HEAD status = %d, want 200", headRec.Code)
+	}
+	if got, want := headRec.Header().Get("Content-Length"), strconv.Itoa(len(payload)); got != want {
+		t.Fatalf("unranged HEAD Content-Length = %q, want %q", got, want)
+	}
+	if got := headRec.Header().Get("Content-Range"); got != "" {
+		t.Fatalf("unranged HEAD unexpectedly has Content-Range %q", got)
+	}
+	if headRec.Body.Len() != 0 {
+		t.Fatalf("unranged HEAD body size = %d, want 0", headRec.Body.Len())
 	}
 }

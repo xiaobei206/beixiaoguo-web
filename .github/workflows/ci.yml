@@ -45,10 +45,19 @@ jobs:
         run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${{ steps.version.outputs.version }}" -o dist/beixiaoguo-linux-amd64 ./cmd/beixiaoguo
       - name: Build Linux ARM64
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=${{ steps.version.outputs.version }}" -o dist/beixiaoguo-linux-arm64 ./cmd/beixiaoguo
+      - name: Package source archive
+        run: git archive --format=zip --prefix="beixiaoguo-web-v${{ steps.version.outputs.version }}/" HEAD -o "dist/beixiaoguo-web-v${{ steps.version.outputs.version }}-source.zip"
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: beixiaoguo-v${{ steps.version.outputs.version }}-linux
-          path: dist/*
+          path: dist/beixiaoguo-linux-*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload source package
+        uses: actions/upload-artifact@v4
+        with:
+          name: beixiaoguo-web-v${{ steps.version.outputs.version }}-source
+          path: dist/beixiaoguo-web-v${{ steps.version.outputs.version }}-source.zip
           if-no-files-found: error
           retention-days: 14

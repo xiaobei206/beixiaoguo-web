@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"sync"
 )
 
 const (
@@ -39,6 +40,9 @@ type Layout struct {
 	moovOffset int64
 	moov       []byte
 	samples    []sample
+
+	fmp4Mu     sync.Mutex
+	fmp4Tracks []*fmp4Track
 }
 
 type sample struct {

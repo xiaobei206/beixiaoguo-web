@@ -11,8 +11,8 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/assets/icon-192.png">
   <title>贝小果 · 短剧时间</title>
-  <link rel="stylesheet" href="/assets/app.css?v=0.1.38">
-  <script defer src="/assets/app.js?v=0.1.38"></script>
+  <link rel="stylesheet" href="/assets/app.css?v=0.1.39">
+  <script defer src="/assets/app.js?v=0.1.39"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -77,7 +77,7 @@
     </main>
 
     <footer class="footer">
-      <span>贝小果 <b>0.1.38</b></span>
+      <span>贝小果 <b>0.1.39</b></span>
       <span>只在你的家庭网络中提供服务 · 浏览数据保存在当前浏览器</span>
     </footer>
   </div>
@@ -107,6 +107,18 @@
       <h2>缓存与智能预热</h2>
       <p class="detail-meta">运行时调整，保存后立即生效，无需重启。仅供家庭局域网使用。</p>
       <div id="settings-live" class="settings-live">正在读取缓存状态…</div>
+      <section class="settings-section">
+        <h3>视频播放路线</h3>
+        <div class="settings-fields">
+          <label for="playback-backend">受保护视频播放后端
+            <select id="playback-backend">
+              <option value="proxy" selected>N1 兼容代理（默认）</option>
+              <option value="route-b">Route B 浏览器直连（备选）</option>
+            </select>
+          </label>
+        </div>
+        <p class="settings-hint">默认由 N1 代理 Range 并解密；Route B 会让当前浏览器直接从上游读取 Range，由本机 WASM 解密并用双轨 MSE 播放。Route B 需要上游 CDN 允许浏览器跨域读取 Range；若此设备或分集不兼容，可随时切回 N1 兼容代理。设置只保存在当前浏览器，下一集起生效。</p>
+      </section>
       <form id="settings-form" class="settings-form">
         <section class="settings-section">
           <h3>自动预热</h3>

@@ -1,3 +1,9 @@
+## 0.1.39 — Route B 浏览器直连作为可选播放路线（2026-12-11）
+
+- 将 beixiaoguo-CF-next 的 Route B 连续 GOP 播放链路移植到 N1 Web：浏览器跨域 Range、Go/WASM CENC 解析与解密、独立视频/音频 fMP4 初始化段和 GOP 连续 MSE。
+- 播放设置新增浏览器本地路线选择。默认仍为 N1 兼容代理；Route B 仅在明确选择后向浏览器发放短时上游地址和 ClearKey，响应 `no-store`，不持久化密钥。
+- Route B 需要上游 CDN 支持浏览器 CORS Range；某设备或分集不兼容时可切回 N1 兼容代理。未选 Route B 时现有媒体代理行为保持不变。
+
 ## 0.1.38 — 同步 openhongguo v1.0.8 HEVC DPB 修复（2026-12-08）
 
 - Go module 的 require/replace 精确固定到自有 `openhongguo v1.0.8`（tag commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`），不跟随滚动 main。
@@ -46,7 +52,7 @@
 
 面向家庭局域网的短剧 Web 客户端。后端使用 Go，前端使用原生 TypeScript/JavaScript、HTML 与 CSS；构建后由一个 Go 可执行文件提供网页和 API。
 
-> 当前版本：**0.1.38**
+> 当前版本：**0.1.39**
 >
 > 本项目是非官方个人项目，与红果短剧及其运营方无关联。请遵守内容平台的服务条款与适用法律，仅访问有权访问的内容。
 

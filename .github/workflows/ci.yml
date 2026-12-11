@@ -25,10 +25,16 @@ jobs:
         run: echo "version=$(tr -d '\r\n' < VERSION)" >> "$GITHUB_OUTPUT"
       - name: Resolve modules
         run: go mod tidy
+      - name: Build Route B CENC WebAssembly assets
+        run: sh scripts/build-cenc-wasm.sh
       - name: Test
         run: go test ./...
       - name: Check browser JavaScript syntax
-        run: node --check internal/webui/assets/app.js
+        run: |
+          node --check internal/webui/assets/app.js
+          node --input-type=module --check < internal/webui/assets/route-b.js
+          node --input-type=module --check < internal/webui/assets/cenc-probe.js
+          node --input-type=module --check < internal/webui/assets/wasm-runtime-lifecycle.js
       - name: Smoke-test browser startup and settings
         run: node scripts/check-ui-startup.mjs
       - name: Check N1 installer shell syntax

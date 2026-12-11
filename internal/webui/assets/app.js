@@ -7,7 +7,42 @@
   let playbackHeartbeatTimer = 0;
   let playerControlsTimer = 0;
   let settingsRefreshTimer = 0;
+  let routeBStartupAbortController = null;
+  let routeBStartupPromise = null;
+  let routeBPlaybackDisposer = null;
+  const PLAYBACK_BACKEND_STORAGE_KEY = "beixiaoguo.web.playback-backend.v1";
   let deferredInstallPrompt = null;
+
+  function getPlaybackBackend() {
+    try {
+      return localStorage.getItem(PLAYBACK_BACKEND_STORAGE_KEY) === "route-b" ? "route-b" : "proxy";
+    } catch (_) {
+      return "proxy";
+    }
+  }
+
+  function savePlaybackBackend(value) {
+    const normalized = value === "route-b" ? "route-b" : "proxy";
+    try { localStorage.setItem(PLAYBACK_BACKEND_STORAGE_KEY, normalized); } catch (_) {}
+    return normalized;
+  }
+
+  async function stopRouteBPlayback() {
+    if (routeBStartupAbortController) {
+      routeBStartupAbortController.abort();
+      routeBStartupAbortController = null;
+    }
+    const pending = routeBStartupPromise;
+    routeBStartupPromise = null;
+    if (pending) {
+      try { await pending; } catch (_) {}
+    }
+    const disposer = routeBPlaybackDisposer;
+    routeBPlaybackDisposer = null;
+    if (disposer) {
+      try { await disposer(); } catch (_) {}
+    }
+  }
   function todayDateKey() {
     const now = new Date();
     return String(now.getFullYear()) + String(now.getMonth() + 1).padStart(2, "0") + String(now.getDate()).padStart(2, "0");
@@ -1010,8 +1045,10 @@
   }
 
   function stopPlayback() {
+    state.playback.requestId++;
     endTemporaryBoost();
     setPlaybackActivity(false);
+    stopRouteBPlayback().catch(() => {});
     const video = $("#web-player");
     const pipButton = $("#pip-hold-speed");
     if (pipButton) pipButton.hidden = true;
@@ -1510,17 +1547,23 @@
     const caption = $("#player-caption");
     const qualitySelect = $("#player-quality");
     const speedSelect = $("#player-speed");
+    const backend = getPlaybackBackend();
     panel.hidden = false;
     caption.textContent = playback.seriesTitle + " · 第 " + episodeNumber + " 集";
     status.textContent = "正在解析播放地址…";
     endTemporaryBoost();
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
 
     try {
+      await stopRouteBPlayback();
+      if (requestID !== playback.requestId) return;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+
       const chosen = quality || playback.quality || "best";
-      const info = await request("/api/v1/play/" + encodeURIComponent(episode.id) + "?quality=" + encodeURIComponent(chosen));
+      const playQuery = new URLSearchParams({ quality: chosen });
+      if (backend === "route-b") playQuery.set("transport", "route-b");
+      const info = await request("/api/v1/play/" + encodeURIComponent(episode.id) + "?" + playQuery.toString());
       if (requestID !== playback.requestId) return;
       playback.quality = info.quality || chosen;
       qualitySelect.innerHTML = (info.available_qualities || []).map((item) =>
@@ -1530,26 +1573,79 @@
       qualitySelect.value = playback.quality;
       speedSelect.value = String(playback.speed || 1);
 
-      status.textContent = "已取得 " + (info.quality || "自动") + " 播放流" +
-        (info.protected ? " · N1 正在按需解密" : " · 明文 MP4") + "。正在连接视频…";
       const target = Math.max(0, Number(resumeAt) || 0);
-      if (target > 0) {
-        video.addEventListener("loadedmetadata", () => {
-          try { video.currentTime = Math.min(target, Math.max(0, video.duration - 1)); } catch (_) {}
-        }, {once:true});
-      }
       video.onerror = () => {
         const code = video.error ? video.error.code : 0;
-        status.textContent = "浏览器无法播放此视频（媒体错误 " + code + "）。可尝试切换画质或使用其他浏览器。";
+        status.textContent = backend === "route-b"
+          ? "Route B 播放中断（媒体错误 " + code + "）。可在设置中切回 N1 兼容代理路线。"
+          : "浏览器无法播放此视频（媒体错误 " + code + "）。可尝试切换画质或使用其他浏览器。";
       };
-      video.src = info.src;
-      video.load();
+
+      if (info.protected && backend === "route-b") {
+        const mediaURL = new URL(String(info.src || ""), window.location.origin);
+        const keyHex = String(info.clear_key_hex || "");
+        if (mediaURL.protocol !== "https:" || mediaURL.origin === window.location.origin ||
+            mediaURL.username || mediaURL.password || !/^[a-fA-F0-9]{32}$/.test(keyHex)) {
+          throw new Error("Route B 未取得有效的 HTTPS 上游地址或 16 字节 CENC 密钥；请切回 N1 兼容代理路线。");
+        }
+        video.crossOrigin = "anonymous";
+        status.textContent = "Route B 正在启动浏览器 Range/WASM 解密和双轨 MSE…";
+        const routeBModule = await import("/assets/route-b.js?v=0.1.39");
+        if (requestID !== playback.requestId) return;
+        const controller = new AbortController();
+        routeBStartupAbortController = controller;
+        const startupPromise = routeBModule.runRouteBContinuous(video, {
+          url: mediaURL.href,
+          keyHex,
+          episodeNumber,
+          mediaHost: mediaURL.hostname,
+          codec: String(info.codec || ""),
+          expiresAt: Number(info.expires_at_unix) || 0
+        }, (event) => {
+          if (!event || !event.event) return;
+          if (event.event === "playback.cenc.route-b.continuous.ready") {
+            status.textContent = "Route B 已建立双轨连续缓冲，正在开始播放…";
+          } else if (event.event === "playback.cenc.route-b.continuous.failed") {
+            const kind = String(event.detail && event.detail.failureClass || "未知错误");
+            status.textContent = "Route B 初始化失败（" + kind + "）。可在设置中切回 N1 兼容代理路线。";
+          }
+        }, { startTime: target, signal: controller.signal });
+        routeBStartupPromise = startupPromise;
+        let session;
+        try {
+          session = await startupPromise;
+        } finally {
+          if (routeBStartupPromise === startupPromise) routeBStartupPromise = null;
+          if (routeBStartupAbortController === controller) routeBStartupAbortController = null;
+        }
+        if (!session || session.ok !== true || typeof session.stop !== "function") {
+          throw new Error("Route B 连续播放初始化失败：" +
+            String(session && (session.failureClass || session.verdictCode) || "MSE startup failed") +
+            "。可在设置中切回 N1 兼容代理路线。");
+        }
+        if (requestID !== playback.requestId) {
+          await session.stop({ restoreOriginal: false });
+          return;
+        }
+        routeBPlaybackDisposer = () => session.stop({ restoreOriginal: false });
+        status.textContent = "Route B 已就绪，浏览器正在直接读取上游媒体。";
+      } else {
+        if (target > 0) {
+          video.addEventListener("loadedmetadata", () => {
+            if (requestID !== playback.requestId) return;
+            try { video.currentTime = Math.min(target, Math.max(0, video.duration - 1)); } catch (_) {}
+          }, { once: true });
+        }
+        status.textContent = "已取得 " + (info.quality || "自动") + " 播放流" +
+          (info.protected ? " · N1 正在按需解密" : " · 明文 MP4") + "。正在连接视频…";
+        video.src = info.src;
+        video.load();
+      }
+
       video.playbackRate = playback.speed || 1;
       try {
         await video.play();
-        if (requestID === playback.requestId) {
-          syncPlaybackStatus("正在播放");
-        }
+        if (requestID === playback.requestId) syncPlaybackStatus("正在播放");
       } catch (_) {
         if (requestID === playback.requestId) {
           status.textContent = "播放地址已就绪，点击视频播放键开始。";
@@ -1559,6 +1655,7 @@
       updateEpisodeButtons();
     } catch (error) {
       if (requestID !== playback.requestId) return;
+      if (backend === "route-b") await stopRouteBPlayback();
       status.textContent = error.message || "播放初始化失败";
       showToast(error.message || "播放初始化失败");
     }
@@ -1745,6 +1842,15 @@
     if (document.fullscreenElement) endTemporaryBoost();
   });
   $("#cast-dialog-close").addEventListener("click", () => $("#cast-dialog").close());
+  const playbackBackendSelect = $("#playback-backend");
+  playbackBackendSelect.value = getPlaybackBackend();
+  playbackBackendSelect.addEventListener("change", () => {
+    const value = savePlaybackBackend(playbackBackendSelect.value);
+    playbackBackendSelect.value = value;
+    showToast(value === "route-b"
+      ? "已选择 Route B 浏览器直连；下一集起生效，失败时可切回 N1 兼容代理"
+      : "已选择 N1 兼容代理路线；下一集起生效");
+  });
   $("#settings-button").addEventListener("click", openSettings);
   $("#settings-close").addEventListener("click", () => {
     $("#settings-dialog").close();
@@ -1801,7 +1907,7 @@
       button.disabled = false;
     }
   });
-  window.addEventListener("pagehide", () => setPlaybackActivity(false));
+  window.addEventListener("pagehide", () => { setPlaybackActivity(false); stopRouteBPlayback().catch(() => {}); });
 
   loadView("discover", false);
 })();

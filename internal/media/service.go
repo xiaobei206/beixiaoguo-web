@@ -45,6 +45,8 @@ type PlayInfo struct {
 	Available       []QualityOption `json:"available_qualities"`
 	Protected       bool            `json:"protected"`
 	ExpiresAt       time.Time       `json:"expires_at"`
+	ClearKeyHex     string          `json:"clear_key_hex,omitempty"`
+	ExpiresAtUnix   int64           `json:"expires_at_unix,omitempty"`
 }
 
 type QualityOption struct {
@@ -83,6 +85,20 @@ type playbackSession struct {
 	layout   *cenc.Layout
 }
 
+type resolvedPlayback struct {
+	episodeID       string
+	sources         []string
+	key             []byte
+	protected       bool
+	quality         string
+	codec           string
+	width           int
+	height          int
+	durationSeconds int
+	available       []QualityOption
+	expiresAt       time.Time
+}
+
 type byteRange struct {
 	start int64
 	end   int64
@@ -114,19 +130,50 @@ func New(client *sdk.Client, logger *log.Logger) *Service {
 	}
 	return &Service{
 		client:      client,
-		httpClient:  &http.Client{Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }},
-		logger:      logger,
-		validateURL: validatePublicURL,
-		sessions:       make(map[string]*playbackSession),
-		streams:        make(chan struct{}, maxMediaStreams),
-		playingClients: make(map[string]time.Time),
-		idleGrace:      3 * time.Minute,
+		httpClient:  &http.Client{Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) // Prepare resolves playback and keeps the CDN URL and CENC key server-side.
+func (s *Service) Prepare(ctx context.Context, episodeID, quality string) (*PlayInfo, error) {
+	resolved, err := s.resolvePlayback(ctx, episodeID, quality)
+	if err != nil {
+		return nil, err
 	}
+	return s.createProxyPlayback(resolved)
 }
 
-// Prepare resolves an episode's playback model and returns a same-origin media URL.
-// CDN URLs and CENC key material remain server-side.
-func (s *Service) Prepare(ctx context.Context, episodeID, quality string) (*PlayInfo, error) {
+// PrepareRouteB exposes a validated, short-lived CDN URL and CENC key only
+// when the browser explicitly selects the Route B transport.
+func (s *Service) PrepareRouteB(ctx context.Context, episodeID, quality string) (*PlayInfo, error) {
+	resolved, err := s.resolvePlayback(ctx, episodeID, quality)
+	if err != nil {
+		return nil, err
+	}
+	if !resolved.protected {
+		// Clear MP4 does not use the CENC/WASM pipeline. Preserve the existing
+		// N1 proxy route for unprotected streams.
+		return s.createProxyPlayback(resolved)
+	}
+	if len(resolved.key) != 16 || len(resolved.sources) == 0 {
+		clearBytes(resolved.key)
+		return nil, fmt.Errorf("Route B requires a validated source and a 16-byte CENC key")
+	}
+	keyHex := hex.EncodeToString(resolved.key)
+	clearBytes(resolved.key)
+	return &PlayInfo{
+		EpisodeID:       resolved.episodeID,
+		Source:          resolved.sources[0],
+		Quality:         resolved.quality,
+		Codec:           resolved.codec,
+		Width:           resolved.width,
+		Height:          resolved.height,
+		DurationSeconds: resolved.durationSeconds,
+		Available:       resolved.available,
+		Protected:       true,
+		ExpiresAt:       resolved.expiresAt,
+		ClearKeyHex:     keyHex,
+		ExpiresAtUnix:   resolved.expiresAt.Unix(),
+	}, nil
+}
+
+func (s *Service) resolvePlayback(ctx context.Context, episodeID, quality string) (_ *resolvedPlayback, err error) {
 	episodeID = strings.TrimSpace(episodeID)
 	if episodeID == "" || len(episodeID) > 128 {
 		return nil, fmt.Errorf("invalid episode ID")
@@ -152,6 +199,11 @@ func (s *Service) Prepare(ctx context.Context, episodeID, quality string) (*Play
 	}
 
 	var key []byte
+	defer func() {
+		if err != nil {
+			clearBytes(key)
+		}
+	}()
 	if protected {
 		contentKey, keyErr := sdk.ContentKey(pb)
 		if keyErr != nil {
@@ -186,11 +238,6 @@ func (s *Service) Prepare(ctx context.Context, episodeID, quality string) (*Play
 		return nil, fmt.Errorf("no permitted HTTPS MP4 source was returned")
 	}
 
-	tokenBytes := make([]byte, 24)
-	if _, err := rand.Read(tokenBytes); err != nil {
-		return nil, fmt.Errorf("create media session: %w", err)
-	}
-	token := hex.EncodeToString(tokenBytes)
 	expires := time.Now().Add(sessionLifetime)
 	if pb.ExpiresAt > 0 {
 		upstreamExpiry := time.Unix(pb.ExpiresAt, 0)
@@ -202,12 +249,58 @@ func (s *Service) Prepare(ctx context.Context, episodeID, quality string) (*Play
 		return nil, fmt.Errorf("playback address is too close to expiry; retry playback")
 	}
 
+	return &resolvedPlayback{
+		episodeID:       episodeID,
+		sources:         sources,
+		key:             key,
+		protected:       protected,
+		quality:         streamLabel(stream),
+		codec:           stream.Codec,
+		width:           stream.Width,
+		height:          stream.Height,
+		durationSeconds: pb.DurationSeconds,
+		available:       available,
+		expiresAt:       expires,
+	}, nil
+}
+
+func (s *Service) createProxyPlayback(resolved *resolvedPlayback) (*PlayInfo, error) {
+	tokenBytes := make([]byte, 24)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		clearBytes(resolved.key)
+		return nil, fmt.Errorf("create media session: %w", err)
+	}
+	token := hex.EncodeToString(tokenBytes)
 	session := &playbackSession{
-		episodeID: episodeID,
-		sources:   sources,
-		key:       key,
-		protected: protected,
-		quality:   streamLabel(stream),
+		episodeID: resolved.episodeID,
+		sources:   resolved.sources,
+		key:       resolved.key,
+		protected: resolved.protected,
+		quality:   resolved.quality,
+		expiresAt: resolved.expiresAt,
+	}
+	s.storeSession(token, session)
+
+	return &PlayInfo{
+		EpisodeID:       resolved.episodeID,
+		Source:          "/api/v1/media/" + token,
+		Quality:         resolved.quality,
+		Codec:           resolved.codec,
+		Width:           resolved.width,
+		Height:          resolved.height,
+		DurationSeconds: resolved.durationSeconds,
+		Available:       resolved.available,
+		Protected:       resolved.protected,
+		ExpiresAt:       resolved.expiresAt,
+	}, nil
+}
+
+func clearBytes(value []byte) {
+	for i := range value {
+		value[i] = 0
+	}
+}
+(stream),
 		expiresAt: expires,
 	}
 	s.storeSession(token, session)

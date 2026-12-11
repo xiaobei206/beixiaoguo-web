@@ -1,6 +1,7 @@
 package media
 
 import (
+	"encoding/json"
 	"bytes"
 	"context"
 	"fmt"
@@ -221,5 +222,44 @@ func TestPlaybackActivityHeartbeatAndIdleGrace(t *testing.T) {
 	service.mu.Unlock()
 	if !service.PlaybackActive() {
 		t.Fatal("recent TV media activity was not detected")
+	}
+}
+
+
+func TestPlayInfoRouteBFieldsAreOmittedForProxy(t *testing.T) {
+	info := PlayInfo{
+		EpisodeID: "episode-1",
+		Source:    "/api/v1/media/token",
+		Protected: true,
+		ExpiresAt: time.Unix(1_900_000_000, 0),
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := string(data)
+	if strings.Contains(encoded, "\"" + "clear_key_hex" + "\"") ||
+		strings.Contains(encoded, "\"" + "expires_at_unix" + "\"") {
+		t.Fatalf("proxy playback unexpectedly exposed Route B fields: %s", encoded)
+	}
+}
+
+func TestPlayInfoRouteBFieldsAreSerializedWhenSelected(t *testing.T) {
+	info := PlayInfo{
+		EpisodeID:     "episode-1",
+		Source:        "https://cdn.example/video.mp4",
+		Protected:     true,
+		ClearKeyHex:   "00112233445566778899aabbccddeeff",
+		ExpiresAtUnix: 1_900_000_000,
+		ExpiresAt:     time.Unix(1_900_000_000, 0),
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := string(data)
+	if !strings.Contains(encoded, "\"" + "clear_key_hex" + "\"") ||
+		!strings.Contains(encoded, "\"" + "expires_at_unix" + "\"") {
+		t.Fatalf("Route B playback response is missing direct-playback fields: %s", encoded)
 	}
 }

@@ -130,7 +130,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: data:; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: data:; media-src 'self' https: blob:; style-src 'self'; script-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
 
 		started := time.Now()
 		next.ServeHTTP(w, r)
@@ -394,11 +394,23 @@ func (s *Server) seasons(w http.ResponseWriter, r *http.Request) {
 func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	episodeID := strings.TrimSpace(r.PathValue("episodeID"))
 	quality := strings.TrimSpace(r.URL.Query().Get("quality"))
+	transport := strings.TrimSpace(r.URL.Query().Get("transport"))
 	if episodeID == "" || len(episodeID) > 128 {
 		writeError(w, http.StatusBadRequest, "INVALID_EPISODE", "缺少有效的分集 ID", "")
 		return
 	}
+	if transport != "" && transport != "proxy" && transport != "route-b" {
+		writeError(w, http.StatusBadRequest, "INVALID_PLAYBACK_TRANSPORT", "不支持的播放路线", "")
+		return
+	}
+	// Playback responses may include expiring upstream URLs; Route B responses
+	// additionally include a ClearKey only for the explicit direct-playback request.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	s.run(w, r, "play", func(ctx context.Context) (any, error) {
+		if transport == "route-b" {
+			return s.media.PrepareRouteB(ctx, episodeID, quality)
+		}
 		return s.media.Prepare(ctx, episodeID, quality)
 	})
 }

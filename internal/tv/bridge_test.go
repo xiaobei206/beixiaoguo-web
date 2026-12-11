@@ -121,3 +121,20 @@ func TestBuildDNSQueryTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestParseAAAARecord(t *testing.T) {
+	host := "tv6.local."
+	ipv6 := []byte{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
+	packet := make([]byte, 12)
+	packet[2] = 0x84 // QR=1, authoritative response
+	binary.BigEndian.PutUint16(packet[6:8], 1)
+	packet = append(packet, rr(host, 28, ipv6)...)
+
+	state := newDiscoveryState()
+	if err := parsePacket(packet, state); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.addresses[host]; got != "fe80::1" {
+		t.Fatalf("AAAA address = %q, want fe80::1", got)
+	}
+}

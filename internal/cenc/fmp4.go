@@ -291,21 +291,44 @@ func selectAudioSamples(track *fmp4Track, startSec, endSec float64, gopIndex int
 }
 
 func (l *Layout) parseFMP4Tracks() ([]*fmp4Track, error) {
-	if l == nil || len(l.moov) < 8 { return nil, fmt.Errorf("%w: missing moov", ErrBadMP4) }
+	if l == nil {
+		return nil, fmt.Errorf("%w: missing moov", ErrBadMP4)
+	}
 	l.fmp4Mu.Lock()
 	defer l.fmp4Mu.Unlock()
-	if len(l.fmp4Tracks) > 0 { return l.fmp4Tracks, nil }
-	root, ok := parseBox(l.moov, 0, len(l.moov))
-	if !ok || root.typ != "moov" { return nil, fmt.Errorf("%w: malformed moov", ErrBadMP4) }
-	normalizeHEVCLevels(l.moov)
+	if len(l.fmp4Tracks) > 0 {
+		return l.fmp4Tracks, nil
+	}
+
+	// Normalize codec metadata on a private copy; Layout.moov stays immutable
+	// for the concurrent proxy Decrypt path.
+	l.moovMu.RLock()
+	moov := append([]byte(nil), l.moov...)
+	l.moovMu.RUnlock()
+	if len(moov) < 8 {
+		return nil, fmt.Errorf("%w: missing moov", ErrBadMP4)
+	}
+	normalizeHEVCLevels(moov)
+	root, ok := parseBox(moov, 0, len(moov))
+	if !ok || root.typ != "moov" {
+		return nil, fmt.Errorf("%w: malformed moov", ErrBadMP4)
+	}
 	out := make([]*fmp4Track, 0, 2)
 	for _, trak := range root.children(0) {
-		if trak.typ != "trak" { continue }
+		if trak.typ != "trak" {
+			continue
+		}
 		track, err := parseFMP4Track(trak)
-		if err != nil { return nil, err }
-		if track != nil { out = append(out, track) }
+		if err != nil {
+			return nil, err
+		}
+		if track != nil {
+			out = append(out, track)
+		}
 	}
-	if len(out) == 0 { return nil, fmt.Errorf("%w: no supported audio/video tracks in moov", ErrBadMP4) }
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: no supported audio/video tracks in moov", ErrBadMP4)
+	}
 	l.fmp4Tracks = out
 	return out, nil
 }

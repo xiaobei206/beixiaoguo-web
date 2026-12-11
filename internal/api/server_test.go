@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -229,5 +231,50 @@ func TestLoadSeriesDetailStopsWhenSeriesIsMissing(t *testing.T) {
 	}
 	if episodeCalled {
 		t.Fatal("episodes were requested for a missing series")
+	}
+}
+
+func TestStaleAPICacheSurvivesUnrelatedWrite(t *testing.T) {
+	s := &Server{apiCache: make(map[string]cacheEntry)}
+	s.storeCached("stale", []byte("old-value"), time.Minute)
+	s.cacheMu.Lock()
+	item := s.apiCache["stale"]
+	item.expiresAt = time.Now().Add(-time.Second)
+	s.apiCache["stale"] = item
+	s.cacheMu.Unlock()
+
+	s.storeCached("unrelated", []byte("new-value"), time.Minute)
+	if got, ok := s.getStaleCached("stale"); !ok || string(got) != "old-value" {
+		t.Fatalf("stale cache after unrelated write = %q, %v", got, ok)
+	}
+}
+
+func TestCanonicalRequestURISortsQuery(t *testing.T) {
+	a, _ := url.Parse("/api/v1/new-releases?date=20261211&cursor=next")
+	b, _ := url.Parse("/api/v1/new-releases?cursor=next&date=20261211")
+	if gotA, gotB := canonicalRequestURI(a), canonicalRequestURI(b); gotA != gotB {
+		t.Fatalf("canonical URIs differ: %q != %q", gotA, gotB)
+	}
+}
+
+func TestIsCrossSiteMutation(t *testing.T) {
+	tests := []struct {
+		name, method, host, origin, fetchSite string
+		want bool
+	}{
+		{name: "same-origin", method: http.MethodPost, host: "n1.local:8780", origin: "http://n1.local:8780", fetchSite: "same-origin", want: false},
+		{name: "cross-origin-same-site", method: http.MethodPost, host: "n1.local:8780", origin: "http://other.n1.local:8780", fetchSite: "same-site", want: true},
+		{name: "cross-site-fetch", method: http.MethodPost, host: "n1.local:8780", fetchSite: "cross-site", want: true},
+		{name: "get-is-read-only", method: http.MethodGet, host: "n1.local:8780", origin: "http://evil.local", fetchSite: "cross-site", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			r := &http.Request{Method: test.method, Host: test.host, Header: make(http.Header)}
+			if test.origin != "" { r.Header.Set("Origin", test.origin) }
+			if test.fetchSite != "" { r.Header.Set("Sec-Fetch-Site", test.fetchSite) }
+			if got := isCrossSiteMutation(r); got != test.want {
+				t.Fatalf("isCrossSiteMutation() = %v, want %v", got, test.want)
+			}
+		})
 	}
 }

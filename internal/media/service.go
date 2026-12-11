@@ -27,16 +27,18 @@ import (
 )
 
 const (
-	probeSize       = int64(64 << 10)
-	maxSessions     = 12
-	sessionLifetime = 45 * time.Minute
-	maxMediaStreams = 2
-	streamBuffer    = 64 << 10
+	probeSize          = int64(64 << 10)
+	maxSessions        = 12
+	sessionLifetime    = 45 * time.Minute
+	maxMediaStreams    = 6
+	maxRangeChunkBytes = int64(4 << 20)
+	streamBuffer       = 64 << 10
 )
 
 type PlayInfo struct {
 	EpisodeID       string          `json:"episode_id"`
 	Source          string          `json:"src"`
+	BackupSources   []string        `json:"backup_sources,omitempty"`
 	Quality         string          `json:"quality,omitempty"`
 	Codec           string          `json:"codec,omitempty"`
 	Width           int             `json:"width,omitempty"`
@@ -169,9 +171,14 @@ func (s *Service) PrepareRouteB(ctx context.Context, episodeID, quality string) 
 	}
 	keyHex := hex.EncodeToString(resolved.key)
 	clearBytes(resolved.key)
+	var backups []string
+	if len(resolved.sources) > 1 {
+		backups = append([]string(nil), resolved.sources[1:]...)
+	}
 	return &PlayInfo{
 		EpisodeID:       resolved.episodeID,
 		Source:          resolved.sources[0],
+		BackupSources:   backups,
 		Quality:         resolved.quality,
 		Codec:           resolved.codec,
 		Width:           resolved.width,
@@ -510,6 +517,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", session.size))
 		http.Error(w, "requested range is not satisfiable", http.StatusRequestedRangeNotSatisfiable)
 		return
+	}
+	// Bound each response so a paused browser cannot hold an upstream stream
+	// and one of the small number of media slots indefinitely.
+	if requested.end-requested.start+1 > maxRangeChunkBytes {
+		requested.end = requested.start + maxRangeChunkBytes - 1
+		partial = true
 	}
 
 	var upstream *http.Response

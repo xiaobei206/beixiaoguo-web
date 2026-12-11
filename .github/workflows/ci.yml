@@ -28,7 +28,7 @@ jobs:
       - name: Build Route B CENC WebAssembly assets
         run: sh scripts/build-cenc-wasm.sh
       - name: Test
-        run: go test ./...
+        run: go test -race ./...
       - name: Check browser JavaScript syntax
         run: |
           node --check internal/webui/assets/app.js

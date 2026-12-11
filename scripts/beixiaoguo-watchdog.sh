@@ -1,6 +1,11 @@
 #!/bin/sh
 # Health watchdog for the procd-managed Beixiaoguo service.
-HEALTH_URL="http://127.0.0.1:8780/api/v1/health"
+LISTEN_ADDR="${BEIXIAOGUO_ADDR:-0.0.0.0:8780}"
+PORT="${LISTEN_ADDR##*:}"
+case "$PORT" in
+  ''|*[!0-9]*) PORT="8780" ;;
+esac
+HEALTH_URL="http://127.0.0.1:${PORT}/api/v1/health"
 CHECK_INTERVAL=15
 REQUEST_TIMEOUT=4
 FAILURE_LIMIT=3

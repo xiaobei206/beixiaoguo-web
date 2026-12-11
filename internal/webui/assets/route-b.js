@@ -1,5 +1,5 @@
-import { probeDirectMediaMetadata } from "./cenc-probe.js?v=0.1.39";
-import { watchGoRuntimeExit } from "./wasm-runtime-lifecycle.js?v=0.1.39";
+import { probeDirectMediaMetadata } from "./cenc-probe.js?v=0.1.40";
+import { watchGoRuntimeExit } from "./wasm-runtime-lifecycle.js?v=0.1.40";
 
 export const ROUTE_B_LIMITS = Object.freeze({
   maxRequests: 32,
@@ -139,7 +139,7 @@ async function ensureWasmScript() {
   if (!wasmScriptPromise) {
     wasmScriptPromise = new Promise((resolve, reject) => {
       const script = document.createElement("script");
-      script.src = "/assets/wasm_exec.js?v=0.1.39";
+      script.src = "/assets/wasm_exec.js?v=0.1.40";
       script.async = true;
       script.onload = () => typeof globalThis.Go === "function"
         ? resolve()
@@ -160,7 +160,7 @@ async function ensureCencWasm() {
     let generationPromise;
     const startupPromise = (async () => {
       await ensureWasmScript();
-      const response = await fetch("/assets/cenc-range.wasm?v=0.1.39", {
+      const response = await fetch("/assets/cenc-range.wasm?v=0.1.40", {
         method: "GET", mode: "same-origin", credentials: "same-origin", cache: "force-cache", referrerPolicy: "no-referrer"
       });
       if (!response.ok) throw routeBError("cenc-wasm-http-error", "CENC WASM asset request failed", response.status);
@@ -890,6 +890,15 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
     return pumpPromise;
   };
 
+  const keepLeaseAlive = () => {
+    if (!active || stopped) return;
+    void withRouteBLayoutLease(state, () => state.api.touch(state.layoutId, state.leaseId)).catch((error) => {
+      emit("playback.cenc.route-b.continuous.lease-touch-failed", "warn", {
+        errorName: String(error && error.name || "Error")
+      });
+    });
+  };
+
   const onSeeking = () => {
     const targetIndex = findRouteBGopIndex(gops, currentTime());
     generation++;
@@ -975,14 +984,6 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
     const frameResult = await awaitRouteBOperation(frameWait, signal, state);
     if (!frameResult.ok) throw frameResult.error;
     checkAbort();
-    const keepLeaseAlive = () => {
-      if (!active || stopped) return;
-      void withRouteBLayoutLease(state, () => state.api.touch(state.layoutId, state.leaseId)).catch((error) => {
-        emit("playback.cenc.route-b.continuous.lease-touch-failed", "warn", {
-          errorName: String(error && error.name || "Error")
-        });
-      });
-    };
     const onVisibilityChange = () => {
       if (typeof document !== "undefined" && document.visibilityState === "visible") keepLeaseAlive();
     };
@@ -1115,12 +1116,17 @@ export async function runRouteBFirstGop(video, input, onDiagnostic = () => {}, o
   return runRouteBPreflight(input, onDiagnostic, { firstGopVideo: video, firstGopOptions: options });
 }
 export async function runRouteBPreflight(input, onDiagnostic = () => {}, options = {}) {
+  const outerSignal = (options && ((options.continuousOptions && options.continuousOptions.signal) ||
+    (options.firstGopOptions && options.firstGopOptions.signal) || options.signal)) || null;
+  const abortState = { abortControllers: new Set() };
+  if (outerSignal && outerSignal.aborted) throw routeBAbortError();
   if (activeRouteBSessionStop) {
     const previousStop = activeRouteBSessionStop;
-    try { await previousStop({ restoreOriginal: false }); } catch {}
+    try { await awaitRouteBOperation(previousStop({ restoreOriginal: false }), outerSignal, abortState); } catch (error) { if (outerSignal && outerSignal.aborted) throw routeBAbortError(); }
     if (activeRouteBSessionStop === previousStop) activeRouteBSessionStop = null;
   }
   if (diagnosticInFlight) throw routeBError("preflight-busy", "A Route B preflight is already running");
+  if (outerSignal && outerSignal.aborted) throw routeBAbortError();
   diagnosticInFlight = true;
   const state = {
     totalBytes: 0,
@@ -1181,9 +1187,12 @@ export async function runRouteBPreflight(input, onDiagnostic = () => {}, options
       if (state.rangeBytes + count > byteLimit) {
         throw routeBError("range-byte-budget-exceeded", "Route B exceeded the Range byte budget");
       }
+      if (outerSignal && outerSignal.aborted) throw routeBAbortError();
       state.rangeRequests++;
       const controller = new AbortController();
       state.abortControllers.add(controller);
+      const onOuterAbort = () => controller.abort();
+      if (outerSignal) outerSignal.addEventListener("abort", onOuterAbort, { once: true });
       const timer = setTimeout(() => controller.abort(), rangeTimeoutMs);
       try {
         const response = await fetch(url.href, {
@@ -1224,18 +1233,20 @@ export async function runRouteBPreflight(input, onDiagnostic = () => {}, options
         }
         return bytes;
       } catch (error) {
+        if (outerSignal && outerSignal.aborted) throw routeBAbortError();
         if (error && error.routeBFailureClass) throw error;
         state.lastFailureClass = error && error.name === "AbortError" ? "range-timeout" :
           error && error.name === "TypeError" ? "cors-or-network-failure" : "range-fetch-failed";
         throw routeBError(state.lastFailureClass, "Browser could not read the upstream Range response");
       } finally {
         clearTimeout(timer);
+        if (outerSignal) outerSignal.removeEventListener("abort", onOuterAbort);
         state.abortControllers.delete(controller);
         controller.abort();
       }
     };
 
-    const oneByte = await fetchRange(0, 1);
+    const oneByte = await awaitRouteBOperation(fetchRange(0, 1), outerSignal, state);
     oneByte.fill(0);
     emit("playback.cenc.route-b.range-probe", "info", {
       mediaHost, httpStatus: 206, rangeHonored: true, contentRangeReadable: true,
@@ -1247,9 +1258,9 @@ export async function runRouteBPreflight(input, onDiagnostic = () => {}, options
     if (!(options && options.continuousVideo)) {
       let metadata = null;
       try {
-        metadata = await probeDirectMediaMetadata(url.href, {
+        metadata = await awaitRouteBOperation(probeDirectMediaMetadata(url.href, {
           timeoutMs: 4500, maxMoovBytes: ROUTE_B_LIMITS.maxMetadataMoovBytes
-        });
+        }), outerSignal, state);
       } catch (error) {
         metadata = { ok: false, failureClass: "metadata-probe-exception", errorName: String(error && error.name || "Error") };
       }
@@ -1269,7 +1280,7 @@ export async function runRouteBPreflight(input, onDiagnostic = () => {}, options
       emit("playback.cenc.route-b.mse-capability", "info", Object.assign({ mediaHost }, mseSupport));
     }
 
-    state.api = await ensureCencWasm();
+    state.api = await awaitRouteBOperation(ensureCencWasm(), outerSignal, state);
     state.layoutId = "route-b-" + (typeof crypto !== "undefined" && crypto.randomUUID
       ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
     state.leaseId = "lease-" + (typeof crypto !== "undefined" && crypto.randomUUID
@@ -1280,9 +1291,22 @@ export async function runRouteBPreflight(input, onDiagnostic = () => {}, options
       mediaHost, cencWasmReady: true, cencRangeApiReady: true,
       maxSingleRangeBytes: ROUTE_B_LIMITS.maxSingleRange
     });
-    const openedRaw = await state.api.open(
+    const openPromise = Promise.resolve(state.api.open(
       state.layoutId, state.totalBytes, keyHex, state.expiresAtMs, state.leaseId
-    );
+    ));
+    let openedRaw;
+    try {
+      openedRaw = await awaitRouteBOperation(openPromise, outerSignal, state);
+    } catch (error) {
+      if (outerSignal && outerSignal.aborted) {
+        void openPromise.then(() => {
+          if (state.api && typeof state.api.release === "function") {
+            state.api.release(state.layoutId, state.leaseId);
+          }
+        }).catch(() => {});
+      }
+      throw error;
+    }
 
     const opened = typeof openedRaw === "string" ? JSON.parse(openedRaw) : openedRaw;
     if (!opened || opened.protected !== true) {
@@ -1346,7 +1370,8 @@ export async function runRouteBPreflight(input, onDiagnostic = () => {}, options
       totalBytes: state.totalBytes, playbackProven: false
     };
   } catch (error) {
-    const failureClass = String(error && error.routeBFailureClass || state.lastFailureClass || "route-b-preflight-failed");
+    const aborted = !!(outerSignal && outerSignal.aborted);
+    const failureClass = aborted ? "aborted" : String(error && error.routeBFailureClass || state.lastFailureClass || "route-b-preflight-failed");
     const httpStatus = Number(error && error.routeBHttpStatus || 0) || null;
     emit("playback.cenc.route-b.failed", "error", {
       mediaHost, failureClass, errorName: String(error && error.name || "Error"),
@@ -1355,7 +1380,7 @@ export async function runRouteBPreflight(input, onDiagnostic = () => {}, options
     });
     return {
       ok: false,
-      verdictCode: failureClass === "cors-or-network-failure" || failureClass === "content-range-not-exposed-or-invalid"
+      verdictCode: aborted ? "ROUTE_B_ABORTED" : failureClass === "cors-or-network-failure" || failureClass === "content-range-not-exposed-or-invalid"
         ? "BLOCKED_DIRECT_RANGE_READ" : failureClass.indexOf("range-") === 0 || failureClass.indexOf("upstream-") === 0
           ? "BLOCKED_DIRECT_RANGE_READ" : "ROUTE_B_PREFLIGHT_FAILED",
       failureClass, httpStatus,

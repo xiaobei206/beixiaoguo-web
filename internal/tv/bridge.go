@@ -210,14 +210,32 @@ loop:
 		select {
 		case packet:=<-packets:
 			received++
+			isResponse := len(packet) >= 3 && packet[2]&0x80 != 0
+			previousInstances := len(state.instances)
+			previousHosts := make(map[string]struct{}, len(state.srvs))
+			for _, srv := range state.srvs {
+				if srv.host != "" {
+					previousHosts[srv.host] = struct{}{}
+				}
+			}
 			if parseErr:=parsePacket(packet,state);parseErr!=nil {
 				parseErrors++
 				lastParseError=parseErr.Error()
 			}
-			// Resolve newly learned PTR/SRV records immediately rather than
-			// assuming a single multicast response contains every RR.
-			if err:=sendQueries();err!=nil {
-				s.logger.Printf("mDNS follow-up query error: %v",err)
+			newSRVHost := false
+			for _, srv := range state.srvs {
+				if srv.host == "" {
+					continue
+				}
+				if _, seen := previousHosts[srv.host]; !seen {
+					newSRVHost = true
+					break
+				}
+			}
+			if isResponse && (len(state.instances) > previousInstances || newSRVHost) {
+				if err:=sendQueries();err!=nil {
+					s.logger.Printf("mDNS follow-up query error: %v",err)
+				}
 			}
 		case <-ticker.C:
 			if err:=sendQueries();err!=nil {
@@ -449,7 +467,7 @@ func parsePacket(packet []byte,state *discoveryState) error {
 		case 28: // AAAA; keep an IPv4 answer if one was already received.
 			if length==16 && state.addresses[name]=="" {
 				var address [16]byte
-				copy(address[:],packet[dataStart:offset])
+				copy(address[:], packet[dataStart:dataStart+length])
 				state.addresses[name]=netip.AddrFrom16(address).String()
 			}
 		}

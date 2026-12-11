@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +27,9 @@ const (
 	apiCacheMaxBytes   = 64 << 20
 	apiRequestTimeout  = 25 * time.Second
 	apiUpstreamSlots   = 4
-	apiQueueCapacity   = 24
+	apiQueueCapacity        = 24
+	apiStaleMaxAge           = 7 * 24 * time.Hour
+	foregroundPrefetchLimit  = 2
 )
 
 type cacheEntry struct {
@@ -42,9 +45,10 @@ type Server struct {
 	tv      *tv.Service
 	version string
 	logger  *log.Logger
-	slots   chan struct{}
-	queue   chan struct{}
-	seq     atomic.Uint64
+	slots       chan struct{}
+	queue       chan struct{}
+	prefetchSem chan struct{}
+	seq         atomic.Uint64
 
 	cacheMu    sync.Mutex
 	apiCache   map[string]cacheEntry
@@ -84,8 +88,9 @@ func newHandler(client *sdk.Client, version string, logger *log.Logger, startPre
 		tv:        tv.New(logger),
 		version:   version,
 		logger:    logger,
-		slots:     make(chan struct{}, apiUpstreamSlots),
-		queue:     make(chan struct{}, apiQueueCapacity),
+		slots:       make(chan struct{}, apiUpstreamSlots),
+		queue:       make(chan struct{}, apiQueueCapacity),
+		prefetchSem: make(chan struct{}, foregroundPrefetchLimit),
 		apiCache:  make(map[string]cacheEntry),
 		settings:  newSettingsStore(logger),
 	}
@@ -122,6 +127,34 @@ func newHandler(client *sdk.Client, version string, logger *log.Logger, startPre
 	return handler
 }
 
+func isCrossSiteMutation(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if site == "cross-site" {
+		return true
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return site == "same-site"
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.User != nil || u.Host == "" || u.Opaque != "" ||
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return true
+	}
+	expectedScheme := "http"
+	if r.TLS != nil {
+		expectedScheme = "https"
+	}
+	return !strings.EqualFold(u.Scheme, expectedScheme) || !strings.EqualFold(u.Host, r.Host)
+}
+
 func (s *Server) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := fmt.Sprintf("bxg-%08d", s.seq.Add(1))
@@ -131,6 +164,11 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: data:; media-src 'self' https: blob:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+
+		if isCrossSiteMutation(r) {
+			writeError(w, http.StatusForbidden, "CROSS_SITE_FORBIDDEN", "已拒绝跨站修改请求", id)
+			return
+		}
 
 		started := time.Now()
 		next.ServeHTTP(w, r)
@@ -495,7 +533,7 @@ func acquireRequestSlot(ctx context.Context, slots chan struct{}) bool {
 }
 
 func (s *Server) run(w http.ResponseWriter, r *http.Request, operation string, call func(context.Context) (any, error)) {
-	cacheKey := operation + ":" + r.URL.RequestURI()
+	cacheKey := operation + ":" + canonicalRequestURI(r.URL)
 	var stale []byte
 	if ttl := cacheTTL(operation); ttl > 0 {
 		if cached, ok := s.getCached(cacheKey); ok {
@@ -615,7 +653,61 @@ func (s *Server) getStaleCached(key string) ([]byte, bool) {
 	if !ok || len(item.data) == 0 {
 		return nil, false
 	}
+	if time.Since(item.expiresAt) > apiStaleMaxAge {
+		s.cacheBytes -= len(item.data)
+		delete(s.apiCache, key)
+		if s.cacheBytes < 0 {
+			s.cacheBytes = 0
+		}
+		return nil, false
+	}
 	return item.data, true
+}
+
+func canonicalRequestURI(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	encoded := u.Query().Encode()
+	if encoded == "" {
+		return path
+	}
+	return path + "?" + encoded
+}
+
+func (s *Server) evictOneCacheEntryLocked(now time.Time) bool {
+	var expiredKey string
+	var oldestExpired time.Time
+	var activeKey string
+	var oldestActive time.Time
+	for existingKey, item := range s.apiCache {
+		if now.After(item.expiresAt) {
+			if expiredKey == "" || item.createdAt.Before(oldestExpired) {
+				expiredKey, oldestExpired = existingKey, item.createdAt
+			}
+			continue
+		}
+		if activeKey == "" || item.createdAt.Before(oldestActive) {
+			activeKey, oldestActive = existingKey, item.createdAt
+		}
+	}
+	victim := expiredKey
+	if victim == "" {
+		victim = activeKey
+	}
+	if victim == "" {
+		return false
+	}
+	s.cacheBytes -= len(s.apiCache[victim].data)
+	delete(s.apiCache, victim)
+	if s.cacheBytes < 0 {
+		s.cacheBytes = 0
+	}
+	return true
 }
 
 func (s *Server) storeCached(key string, data []byte, ttl time.Duration) {
@@ -628,14 +720,16 @@ func (s *Server) storeCached(key string, data []byte, ttl time.Duration) {
 	}
 	maxBytes := settings.APIRAMMiB << 20
 	maxEntries := settings.APIMaxEntries
-	if len(data) > maxBytes/2 {
+	if maxBytes <= 0 || maxEntries <= 0 || len(data) > maxBytes/2 {
 		return
 	}
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	now := time.Now()
+	// Preserve recent expired values for stale-on-error fallback. Only remove
+	// entries after a hard retention cap or when capacity pressure requires it.
 	for existingKey, item := range s.apiCache {
-		if now.After(item.expiresAt) {
+		if now.Sub(item.expiresAt) > apiStaleMaxAge {
 			s.cacheBytes -= len(item.data)
 			delete(s.apiCache, existingKey)
 		}
@@ -645,18 +739,12 @@ func (s *Server) storeCached(key string, data []byte, ttl time.Duration) {
 		delete(s.apiCache, key)
 	}
 	for len(s.apiCache) >= maxEntries || s.cacheBytes+len(data) > maxBytes {
-		var oldestKey string
-		var oldest time.Time
-		for existingKey, item := range s.apiCache {
-			if oldestKey == "" || item.createdAt.Before(oldest) {
-				oldestKey, oldest = existingKey, item.createdAt
-			}
-		}
-		if oldestKey == "" {
+		if !s.evictOneCacheEntryLocked(now) {
 			break
 		}
-		s.cacheBytes -= len(s.apiCache[oldestKey].data)
-		delete(s.apiCache, oldestKey)
+	}
+	if len(s.apiCache) >= maxEntries || s.cacheBytes+len(data) > maxBytes {
+		return
 	}
 	copyOfData := append([]byte(nil), data...)
 	s.apiCache[key] = cacheEntry{data: copyOfData, expiresAt: now.Add(ttl), createdAt: now}
@@ -675,17 +763,23 @@ func shouldPrefetchForegroundImages(operation string) bool {
 // writeOperationPayload starts full-speed cover prefetch for user-requested
 // catalogue pages. The HTTP response is not delayed by image downloads.
 func (s *Server) writeOperationPayload(w http.ResponseWriter, operation string, raw []byte) {
-	if s.images != nil && shouldPrefetchForegroundImages(operation) && len(raw) > 0 {
-		payload := append([]byte(nil), raw...)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-			defer cancel()
-			total, succeeded, failed := s.images.PrefetchJSON(ctx, payload)
-			if total > 0 {
-				s.logger.Printf("foreground image prefetch operation=%s total=%d succeeded=%d failed=%d",
-					operation, total, succeeded, failed)
-			}
-		}()
+	if s.images != nil && s.prefetchSem != nil && shouldPrefetchForegroundImages(operation) && len(raw) > 0 {
+		select {
+		case s.prefetchSem <- struct{}{}:
+			payload := append([]byte(nil), raw...)
+			go func() {
+				defer func() { <-s.prefetchSem }()
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				total, succeeded, failed := s.images.PrefetchJSON(ctx, payload)
+				if total > 0 {
+					s.logger.Printf("foreground image prefetch operation=%s total=%d succeeded=%d failed=%d",
+						operation, total, succeeded, failed)
+				}
+			}()
+		default:
+			// Skip speculative work when another foreground prefetch is active.
+		}
 	}
 	s.writePayload(w, raw)
 }

@@ -1,4 +1,21 @@
-## 0.1.38 — 同步 openhongguo v1.0.8 HEVC DPB 修复（2026-12-08）
+## 0.1.40 — Route B 发布阻断与 N1 并发/缓存修复（2026-12-11，待 CI）
+
+- 将 Route B WASM 运行时和 CENC WASM 纳入 Release 构建，并新增 embed.FS 资产检查，避免正式二进制静默缺少资源。
+- 恢复设置弹窗 CSS；修复 API 过期缓存 stale-on-error 保留、查询参数规范化、排行榜默认榜单预热续页。
+- mDNS 只对包含新 PTR/SRV 记录的 DNS 响应发即时后续查询，并修复 AAAA 记录切片。
+- Route B 预检阶段支持 AbortSignal，浏览器切集可中止 Range/WASM/布局打开等待；Route B 主源失败时可尝试已验证备用源。
+- 限制媒体代理每次响应 Range 为 4 MiB；图片预取限并发并降低逐请求全表 RAM 淘汰扫描；修正磁盘缓存配置并发读取。
+- 对 Layout 的 moov 元数据改为只读，fMP4 level 归一化在副本上执行；敏感写 API 拒绝跨站来源。
+- N1 watchdog 健康检查读取 BEIXIAOGUO_ADDR 端口；更新失败回滚同时恢复旧二进制、init 和 watchdog。
+- 增加相关回归测试及 Release/CI 构建门禁。当前仅为 PR 分支代码，尚未合并、正式 Release 或安装到 N1。
+
+## 0.1.39 — Route B 浏览器直连作为可选播放路线（2026-12-11）
+
+- 将 beixiaoguo-CF-next 的 Route B 连续 GOP 播放链路移植到 N1 Web：浏览器跨域 Range、Go/WASM CENC 解析与解密、独立视频/音频 fMP4 初始化段和 GOP 连续 MSE。
+- 播放设置新增浏览器本地路线选择。默认仍为 N1 兼容代理；Route B 仅在明确选择后向浏览器发放短时上游地址和 ClearKey，响应 no-store，不持久化密钥。
+- Route B 需要上游 CDN 支持浏览器 CORS Range；某设备或分集不兼容时可切回 N1 兼容代理。未选 Route B 时现有媒体代理行为保持不变。
+
+
 
 - Go module 的 require/replace 精确固定到自有 `openhongguo v1.0.8`（tag commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`），不跟随滚动 main。
 - 同步 SDK HEVC VPS/DPB 感知 level 归一化修复：level 选择同时考虑画面尺寸、帧率和 VPS 声明的 DPB 容量，避免参考帧需求较高的 1080p 流被错误降级。
@@ -22,13 +39,6 @@
 - 正式 Release：[v0.1.35](https://github.com/xiaobei206/beixiaoguo-web/releases/tag/v0.1.35)。N1 ARM64 包 `beixiaoguo-v0.1.35-linux-arm64`；另附 AMD64 包和 SHA256SUMS。
 - 安装 v0.1.35 后需重启服务；网页页脚与 `/api/v1/health` 的 version 均应显示 0.1.35。
 
-
-
-- 用户已安装 v0.1.34，但网页仍显示 0.1.28。源码复核确认 `internal/webui/index.html` 的 CSS/JS 查询参数及页脚版本仍硬编码为 0.1.28；`cmd/beixiaoguo/main.go` 的本地默认值仍为 0.1.32（正式构建虽由 ldflags 覆盖，但回退构建信息也不统一）。
-- 本版将静态 HTML 的页脚和 CSS/JS cache key 更新到 0.1.35，Go 默认版本同步为 0.1.35，根目录 VERSION 提升到 0.1.35。
-- `scripts/check-ui-startup.mjs` 新增断言：HTML 页脚、CSS/JS cache key、Go 默认版本必须与 VERSION 相同，避免再次出现“二进制已升级、网页仍显示旧版本”。
-- 保留 v0.1.34 的详情链路修复（GetSeries + ListEpisodes）和已有错误容错。
-- 等待本次 CI 和正式 Release workflow 完成；安装新包后应核对网页版本及 `/api/v1/health` 的 version 字段均为 0.1.35。
 
 ## 0.1.34 — 正式 Release 已发布（2026-12-04）
 

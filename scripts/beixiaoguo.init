@@ -6,6 +6,7 @@ STOP=10
 
 APP_BIN="/usr/bin/beixiaoguo"
 WATCHDOG_SCRIPT="/usr/bin/beixiaoguo-watchdog.sh"
+LISTEN_ADDR="${BEIXIAOGUO_ADDR:-0.0.0.0:8780}"
 
 start_service() {
   if [ ! -x "$APP_BIN" ]; then
@@ -27,7 +28,7 @@ start_service() {
   # bounded RAM log buffer instead of growing a log file.
   procd_open_instance app
   procd_set_param command "$APP_BIN"
-  procd_set_param env BEIXIAOGUO_IMAGE_CACHE_DIR=/opt/beixiaoguo/cache/images BEIXIAOGUO_SETTINGS_PATH=/opt/beixiaoguo/settings.json
+  procd_set_param env BEIXIAOGUO_ADDR="$LISTEN_ADDR" BEIXIAOGUO_IMAGE_CACHE_DIR=/opt/beixiaoguo/cache/images BEIXIAOGUO_SETTINGS_PATH=/opt/beixiaoguo/settings.json
   procd_set_param respawn 3600 5 0
   procd_set_param stdout 1
   procd_set_param stderr 1
@@ -38,6 +39,7 @@ start_service() {
   # instance; procd then respawns the app without restarting the watchdog.
   procd_open_instance watchdog
   procd_set_param command /bin/sh "$WATCHDOG_SCRIPT"
+  procd_set_param env BEIXIAOGUO_ADDR="$LISTEN_ADDR"
   procd_set_param respawn 3600 5 0
   procd_set_param stdout 1
   procd_set_param stderr 1

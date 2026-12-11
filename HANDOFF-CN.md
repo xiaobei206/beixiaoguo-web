@@ -9,6 +9,13 @@
 
 ## 当前状态
 
+- **v0.1.40 修复候选正在 PR #1 中验证**：版本号提升至 0.1.40；已把 Release 漏编 WASM、设置 CSS 缺失、stale cache、分页缓存键、排行榜预热、mDNS、媒体 Range、Route B 取消与备用源、图片预取并发、CENC 只读、CSRF 与 N1 更新回滚纳入同一批修复。
+- PR #1：Route B 可选播放路线与本轮稳定性修复。当前仍为 open PR；未合并 main、未创建正式 Release、未安装到 N1。CI 需以最新提交对应的 GitHub Actions 结果为准。
+- v0.1.39 的 Route B 仍保持浏览器本地显式选择，默认使用 N1 兼容代理；Route B 依赖 CDN CORS Range。CF Next 的设备验证不能替代 N1 Web 的实机验收。
+- 发布后需通过现有 N1 更新器安装 ARM64 包并重启，再核对 /api/v1/health 与网页页脚均为 0.1.40；之后分别验收默认代理与 Route B 主源/备源。
+
+
+
 - **v0.1.38 / openhongguo v1.0.8 发布候选（本次）**：Go require/replace 已更新到自有 SDK v1.0.8（tag commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`）；同步网页页脚、CSS/JS 缓存参数、Go 默认版本及根目录 VERSION。正式 Release、CI 与 N1 实机安装需以本次 Actions/Release 结果复核。
   - SDK v1.0.8 增加 HEVC VPS/DPB 感知的 level 归一化，避免高参考帧 HEVC 流因 level 低估而无法解码。
   - 保留 MiniReel 独立播放身份、两小时缓存、V5 VideoTab 优先/有界回退、详情/分集链路、CENC/Range、缓存、预热和电视接力。

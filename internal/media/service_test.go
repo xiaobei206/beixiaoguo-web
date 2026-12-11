@@ -263,3 +263,48 @@ func TestPlayInfoRouteBFieldsAreSerializedWhenSelected(t *testing.T) {
 		t.Fatalf("Route B playback response is missing direct-playback fields: %s", encoded)
 	}
 }
+
+func TestServeHTTPBoundsUnrangedResponse(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), int(maxRangeChunkBytes+128))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var start, end int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil {
+			http.Error(w, "missing range", http.StatusBadRequest)
+			return
+		}
+		if start < 0 || end >= len(payload) || start > end {
+			http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer upstream.Close()
+
+	service := &Service{
+		httpClient: upstream.Client(),
+		logger: log.New(io.Discard, "", 0),
+		validateURL: func(*url.URL) error { return nil },
+		sessions: map[string]*playbackSession{
+			"test-token": {episodeID: "episode-large", sources: []string{upstream.URL},
+				expiresAt: time.Now().Add(time.Minute), prepared: true, size: int64(len(payload))},
+		},
+		streams: make(chan struct{}, maxMediaStreams),
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/media/test-token", nil)
+	req.SetPathValue("token", "test-token")
+	rec := httptest.NewRecorder()
+	service.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("status = %d, want 206", rec.Code)
+	}
+	wantRange := fmt.Sprintf("bytes 0-%d/%d", maxRangeChunkBytes-1, len(payload))
+	if got := rec.Header().Get("Content-Range"); got != wantRange {
+		t.Fatalf("Content-Range = %q, want %q", got, wantRange)
+	}
+	if rec.Body.Len() != int(maxRangeChunkBytes) {
+		t.Fatalf("body size = %d, want %d", rec.Body.Len(), maxRangeChunkBytes)
+	}
+}

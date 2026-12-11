@@ -150,24 +150,16 @@ func (s *Server) applySettings() {
 	maxEntries := cfg.APIMaxEntries
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
+	now := time.Now()
 	for key, item := range s.apiCache {
-		if time.Now().After(item.expiresAt) {
+		if now.Sub(item.expiresAt) > apiStaleMaxAge {
 			s.cacheBytes -= len(item.data)
 			delete(s.apiCache, key)
 		}
 	}
 	for len(s.apiCache) > maxEntries || s.cacheBytes > maxBytes {
-		oldestKey := ""
-		var oldest time.Time
-		for key, item := range s.apiCache {
-			if oldestKey == "" || item.createdAt.Before(oldest) {
-				oldestKey, oldest = key, item.createdAt
-			}
-		}
-		if oldestKey == "" {
+		if !s.evictOneCacheEntryLocked(now) {
 			break
 		}
-		s.cacheBytes -= len(s.apiCache[oldestKey].data)
-		delete(s.apiCache, oldestKey)
 	}
 }

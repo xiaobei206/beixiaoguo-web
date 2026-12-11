@@ -7,6 +7,7 @@ import (
   "math"
   "strings"
   "testing"
+	"sync"
 )
 
 type fmp4TestFixture struct { layout *Layout; file []byte; video [][]byte; audio [][]byte }
@@ -325,5 +326,45 @@ func TestFMP4InitSegmentDurationsAreZeroed(t *testing.T) {
 				t.Fatalf("%s init non-empty elst duration was not zeroed", name)
 			}
 		}
+	}
+}
+
+func TestConcurrentFMP4MetadataAndDecryptKeepMoovImmutable(t *testing.T) {
+	fixture, err := makeFMP4TestFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := fixture.layout
+	original := append([]byte(nil), layout.moov...)
+
+	var wg sync.WaitGroup
+	errors := make(chan error, 8)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := 0; n < 20; n++ {
+				if _, err := layout.parseFMP4Tracks(); err != nil {
+					errors <- err
+					return
+				}
+			}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := 0; n < 20; n++ {
+				buf := make([]byte, len(original))
+				layout.Decrypt(buf, layout.moovOffset)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errors)
+	for err := range errors {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(layout.moov, original) {
+		t.Fatal("fMP4 normalization mutated the shared Layout moov metadata")
 	}
 }

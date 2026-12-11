@@ -31,7 +31,10 @@ const (
 	entryLifetime            = 45 * 24 * time.Hour
 	defaultDiskCacheBytes    = int64(4 << 30)
 	imageFetchConcurrency    = 8
-	imageFetchQueueCapacity  = 64
+	imagePrefetchConcurrency  = 4
+	imageFetchQueueCapacity   = 64
+	ramPruneInterval          = 30 * time.Second
+	entryPruneInterval        = 5 * time.Minute
 )
 
 type Proxy struct {
@@ -40,13 +43,16 @@ type Proxy struct {
 	validate    func(*url.URL) error
 	disk        *diskCache
 	fetchSlots  chan struct{}
+	prefetchSlots chan struct{}
 	fetchQueue  chan struct{}
 	mu          sync.Mutex
 	byToken     map[string]*entry
 	bySource    map[string]string
 	cacheBytes     int64
 	ramLimitBytes int64
-	ramIdle       time.Duration
+	ramIdle        time.Duration
+	lastRAMPrune   time.Time
+	lastEntryPrune time.Time
 }
 
 type entry struct {
@@ -96,7 +102,8 @@ func New(loggers ...*log.Logger) *Proxy {
 		logger:     logger,
 		validate:   validateURL,
 		disk:       disk,
-		fetchSlots: make(chan struct{}, imageFetchConcurrency),
+		fetchSlots:    make(chan struct{}, imageFetchConcurrency),
+		prefetchSlots: make(chan struct{}, imagePrefetchConcurrency),
 		fetchQueue: make(chan struct{}, imageFetchQueueCapacity),
 		byToken:    make(map[string]*entry),
 		ramLimitBytes: defaultImageRAMBytes,
@@ -141,7 +148,7 @@ func (p *Proxy) Register(raw string) string {
 	defer p.mu.Unlock()
 	now:=time.Now()
 	p.pruneLocked(now)
-	p.pruneRAMLocked(now)
+	p.pruneRAMLocked(now, false)
 	if token:=p.bySource[sourceKey]; token!="" {
 		if old:=p.byToken[token]; old!=nil {
 			old.sourceURL=raw
@@ -220,7 +227,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter,r *http.Request) {
 	}
 	token:=r.PathValue("token")
 	p.mu.Lock()
-	p.pruneRAMLocked(time.Now())
+	p.pruneRAMLocked(time.Now(), false)
 	item:=p.byToken[token]
 	if item!=nil && time.Now().After(item.expiresAt) {
 		p.removeLocked(token)
@@ -401,7 +408,7 @@ func (p *Proxy) fetchSource(ctx context.Context, sourceRaw, requestRaw string, r
 		return nil, "", err
 	}
 	req.Header.Set("Accept", "image/jpeg,image/png,image/webp;q=0.95,image/avif;q=0.85,*/*;q=0.2")
-	req.Header.Set("User-Agent", "Beixiaoguo/0.1.13 image-proxy")
+	req.Header.Set("User-Agent", "Beixiaoguo/image-proxy")
 
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -488,7 +495,7 @@ type CacheStats struct {
 
 func (p *Proxy) Stats() CacheStats {
 	p.mu.Lock()
-	p.pruneRAMLocked(time.Now())
+	p.pruneRAMLocked(time.Now(), true)
 	ramLimit := p.ramLimitBytes
 	p.mu.Unlock()
 	stats := CacheStats{
@@ -523,7 +530,7 @@ func (p *Proxy) Configure(ramLimitBytes int64, ramIdle time.Duration, diskLimitB
 	p.mu.Lock()
 	p.ramLimitBytes = ramLimitBytes
 	p.ramIdle = ramIdle
-	p.pruneRAMLocked(time.Now())
+	p.pruneRAMLocked(time.Now(), true)
 	p.evictLocked("")
 	p.mu.Unlock()
 	if p.disk != nil {
@@ -533,6 +540,14 @@ func (p *Proxy) Configure(ramLimitBytes int64, ramIdle time.Duration, diskLimitB
 
 // Prefetch downloads an image into the normal RAM/disk caches without an HTTP client request.
 func (p *Proxy) Prefetch(ctx context.Context, raw string) error {
+	if p.prefetchSlots != nil {
+		select {
+		case p.prefetchSlots <- struct{}{}:
+			defer func() { <-p.prefetchSlots }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	local := p.Register(raw)
 	if local == "" {
 		return fmt.Errorf("image URL rejected")
@@ -559,7 +574,7 @@ func (p *Proxy) PrefetchJSON(ctx context.Context, raw []byte) (total, succeeded,
 		return 0, 0, 0
 	}
 
-	workerCount := min(imageFetchConcurrency, total)
+	workerCount := min(imagePrefetchConcurrency, total)
 	jobs := make(chan string)
 	var workers sync.WaitGroup
 	var resultMu sync.Mutex
@@ -676,7 +691,11 @@ func uniqueImageURLs(values []string) []string {
 	return out
 }
 
-func (p *Proxy) pruneRAMLocked(now time.Time) {
+func (p *Proxy) pruneRAMLocked(now time.Time, force bool) {
+	if !force && !p.lastRAMPrune.IsZero() && now.Sub(p.lastRAMPrune) < ramPruneInterval {
+		return
+	}
+	p.lastRAMPrune = now
 	for _, item := range p.byToken {
 		if len(item.body) == 0 || p.ramIdle <= 0 || now.Sub(item.lastUsed) <= p.ramIdle {
 			continue
@@ -693,6 +712,10 @@ func (p *Proxy) pruneRAMLocked(now time.Time) {
 }
 
 func (p *Proxy) pruneLocked(now time.Time) {
+	if !p.lastEntryPrune.IsZero() && now.Sub(p.lastEntryPrune) < entryPruneInterval {
+		return
+	}
+	p.lastEntryPrune = now
 	for token,item:=range p.byToken {
 		if now.After(item.expiresAt) {p.removeLocked(token)}
 	}

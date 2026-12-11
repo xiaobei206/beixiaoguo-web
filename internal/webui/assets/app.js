@@ -1556,8 +1556,10 @@
     try {
       await stopRouteBPlayback();
       if (requestID !== playback.requestId) return;
+      video.onerror = null;
       video.pause();
       video.removeAttribute("src");
+      video.removeAttribute("crossorigin");
       video.load();
 
       const chosen = quality || playback.quality || "best";
@@ -1582,54 +1584,82 @@
       };
 
       if (info.protected && backend === "route-b") {
-        const mediaURL = new URL(String(info.src || ""), window.location.origin);
         const keyHex = String(info.clear_key_hex || "");
-        if (mediaURL.protocol !== "https:" || mediaURL.origin === window.location.origin ||
-            mediaURL.username || mediaURL.password || !/^[a-fA-F0-9]{32}$/.test(keyHex)) {
-          throw new Error("Route B 未取得有效的 HTTPS 上游地址或 16 字节 CENC 密钥；请切回 N1 兼容代理路线。");
+        if (!/^[a-fA-F0-9]{32}$/.test(keyHex)) {
+          throw new Error("Route B 未取得有效的 16 字节 CENC 密钥；请切回 N1 兼容代理路线。");
+        }
+        const candidates = [info.src].concat(Array.isArray(info.backup_sources) ? info.backup_sources : [])
+          .map((raw) => {
+            try {
+              const url = new URL(String(raw || ""), window.location.origin);
+              if (url.protocol !== "https:" || url.origin === window.location.origin ||
+                  url.username || url.password) return null;
+              return url;
+            } catch (_) {
+              return null;
+            }
+          })
+          .filter((url, index, all) => url && all.findIndex((candidate) => candidate.href === url.href) === index);
+        if (!candidates.length) {
+          throw new Error("Route B 未取得有效的 HTTPS 上游地址；请切回 N1 兼容代理路线。");
         }
         video.crossOrigin = "anonymous";
         status.textContent = "Route B 正在启动浏览器 Range/WASM 解密和双轨 MSE…";
-        const routeBModule = await import("/assets/route-b.js?v=0.1.39");
+        const routeBModule = await import("/assets/route-b.js?v=0.1.40");
         if (requestID !== playback.requestId) return;
-        const controller = new AbortController();
-        routeBStartupAbortController = controller;
-        const startupPromise = routeBModule.runRouteBContinuous(video, {
-          url: mediaURL.href,
-          keyHex,
-          episodeNumber,
-          mediaHost: mediaURL.hostname,
-          codec: String(info.codec || ""),
-          expiresAt: Number(info.expires_at_unix) || 0
-        }, (event) => {
-          if (!event || !event.event) return;
-          if (event.event === "playback.cenc.route-b.continuous.ready") {
-            status.textContent = "Route B 已建立双轨连续缓冲，正在开始播放…";
-          } else if (event.event === "playback.cenc.route-b.continuous.failed") {
-            const kind = String(event.detail && event.detail.failureClass || "未知错误");
-            status.textContent = "Route B 初始化失败（" + kind + "）。可在设置中切回 N1 兼容代理路线。";
+
+        let session = null;
+        let lastFailure = "MSE startup failed";
+        for (const mediaURL of candidates) {
+          const controller = new AbortController();
+          routeBStartupAbortController = controller;
+          const startupPromise = routeBModule.runRouteBContinuous(video, {
+            url: mediaURL.href,
+            keyHex,
+            episodeNumber,
+            mediaHost: mediaURL.hostname,
+            codec: String(info.codec || ""),
+            expiresAt: Number(info.expires_at_unix) || 0
+          }, (event) => {
+            if (!event || !event.event) return;
+            if (event.event === "playback.cenc.route-b.continuous.ready") {
+              status.textContent = "Route B 已建立双轨连续缓冲，正在开始播放…";
+            } else if (event.event === "playback.cenc.route-b.continuous.failed") {
+              const kind = String(event.detail && event.detail.failureClass || "未知错误");
+              status.textContent = "Route B 初始化失败（" + kind + "）。可在设置中切回 N1 兼容代理路线。";
+            }
+          }, { startTime: target, signal: controller.signal });
+          routeBStartupPromise = startupPromise;
+          try {
+            session = await startupPromise;
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
+            lastFailure = String(error && error.message || error || lastFailure);
+            session = null;
+          } finally {
+            if (routeBStartupPromise === startupPromise) routeBStartupPromise = null;
+            if (routeBStartupAbortController === controller) routeBStartupAbortController = null;
           }
-        }, { startTime: target, signal: controller.signal });
-        routeBStartupPromise = startupPromise;
-        let session;
-        try {
-          session = await startupPromise;
-        } finally {
-          if (routeBStartupPromise === startupPromise) routeBStartupPromise = null;
-          if (routeBStartupAbortController === controller) routeBStartupAbortController = null;
+          if (controller.signal.aborted) {
+            if (requestID !== playback.requestId) return;
+            throw new Error("Route B 启动已取消");
+          }
+          if (requestID !== playback.requestId) {
+            if (session && typeof session.stop === "function") await session.stop({ restoreOriginal: false });
+            return;
+          }
+          if (session && session.ok === true && typeof session.stop === "function") break;
+          lastFailure = String(session && (session.failureClass || session.verdictCode) || lastFailure);
+          session = null;
         }
-        if (!session || session.ok !== true || typeof session.stop !== "function") {
-          throw new Error("Route B 连续播放初始化失败：" +
-            String(session && (session.failureClass || session.verdictCode) || "MSE startup failed") +
-            "。可在设置中切回 N1 兼容代理路线。");
-        }
-        if (requestID !== playback.requestId) {
-          await session.stop({ restoreOriginal: false });
-          return;
+        if (!session) {
+          throw new Error("Route B 连续播放初始化失败：" + lastFailure +
+            "。已尝试主源及可用备源；可在设置中切回 N1 兼容代理路线。");
         }
         routeBPlaybackDisposer = () => session.stop({ restoreOriginal: false });
         status.textContent = "Route B 已就绪，浏览器正在直接读取上游媒体。";
       } else {
+        video.removeAttribute("crossorigin");
         if (target > 0) {
           video.addEventListener("loadedmetadata", () => {
             if (requestID !== playback.requestId) return;
@@ -1641,7 +1671,6 @@
         video.src = info.src;
         video.load();
       }
-
       video.playbackRate = playback.speed || 1;
       try {
         await video.play();

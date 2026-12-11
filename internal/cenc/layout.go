@@ -44,6 +44,7 @@ type Layout struct {
 
 	fmp4Mu     sync.Mutex
 	fmp4Tracks []*fmp4Track
+	fmp4Moov   []byte
 }
 
 type sample struct {

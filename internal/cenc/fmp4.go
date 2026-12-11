@@ -107,12 +107,18 @@ func (l *Layout) BuildFMP4InitSegments() (FMP4InitSegments, error) {
 	if video == nil || audio == nil {
 		return FMP4InitSegments{}, fmt.Errorf("%w: Route B B1 requires both video and audio tracks", ErrBadMP4)
 	}
+	l.fmp4Mu.Lock()
+	normalizedMoov := append([]byte(nil), l.fmp4Moov...)
+	l.fmp4Mu.Unlock()
+	if len(normalizedMoov) == 0 {
+		return FMP4InitSegments{}, fmt.Errorf("%w: normalized fMP4 moov is unavailable", ErrBadMP4)
+	}
 	info := buildFMP4Info(tracks)
-	videoInit, err := buildFMP4Init(l.moov, video)
+	videoInit, err := buildFMP4Init(normalizedMoov, video)
 	if err != nil {
 		return FMP4InitSegments{}, err
 	}
-	audioInit, err := buildFMP4Init(l.moov, audio)
+	audioInit, err := buildFMP4Init(normalizedMoov, audio)
 	if err != nil {
 		return FMP4InitSegments{}, err
 	}
@@ -309,6 +315,7 @@ func (l *Layout) parseFMP4Tracks() ([]*fmp4Track, error) {
 		return nil, fmt.Errorf("%w: missing moov", ErrBadMP4)
 	}
 	normalizeHEVCLevels(moov)
+	l.fmp4Moov = moov
 	root, ok := parseBox(moov, 0, len(moov))
 	if !ok || root.typ != "moov" {
 		return nil, fmt.Errorf("%w: malformed moov", ErrBadMP4)

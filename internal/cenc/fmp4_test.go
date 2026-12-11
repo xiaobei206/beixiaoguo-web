@@ -132,7 +132,10 @@ func TestFMP4MetadataAndDualTrackInitSegments(t *testing.T) {
     stbl:=moov.find("trak","mdia","minf","stbl"); if stbl==nil { t.Fatalf("%s init missing stbl",name) }
     stsz:=stbl.find("stsz"); if stsz==nil||be32(stsz.buf,stsz.bodyAt+8)!=0 { t.Fatalf("%s init sample table is not empty",name) }
   }
-  hvcc:=moovBoxEntryHVCC(fixture.layout.moov); if hvcc==nil { t.Fatal("missing hvcC in normalized moov") }; if hvcc.bodyCount()<13 || hvcc.buf[hvcc.bodyAt+12]>=186 { t.Fatalf("HEVC level was not normalized: %d",hvcc.buf[hvcc.bodyAt+12]) }
+  hvcc:=moovBoxEntryHVCC(fixture.layout.fmp4Moov); if hvcc==nil { t.Fatal("missing hvcC in normalized moov") }; if hvcc.bodyCount()<13 || hvcc.buf[hvcc.bodyAt+12]>=186 { t.Fatalf("HEVC level was not normalized: %d",hvcc.buf[hvcc.bodyAt+12]) }
+  if original:=moovBoxEntryHVCC(fixture.layout.moov); original==nil || original.buf[original.bodyAt+12]!=186 {
+    t.Fatal("shared source moov must remain unchanged after fMP4 normalization")
+  }
 }
 
 func TestFMP4GopEndUsesOwnSamplesNotNextIDRCTTS(t *testing.T) {

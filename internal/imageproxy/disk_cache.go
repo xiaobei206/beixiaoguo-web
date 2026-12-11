@@ -161,7 +161,12 @@ func (c *diskCache) store(key, contentType string, body []byte) error {
 	data.WriteString(contentType)
 	data.WriteByte('\n')
 	data.Write(body)
-	if int64(data.Len()) > c.maxBytes {
+
+	c.mu.Lock()
+	maxBytes := c.maxBytes
+	minFree := c.minFree
+	c.mu.Unlock()
+	if int64(data.Len()) > maxBytes {
 		return nil
 	}
 
@@ -170,8 +175,8 @@ func (c *diskCache) store(key, contentType string, body []byte) error {
 		return fmt.Errorf("cannot verify image cache free space: %w", err)
 	}
 	available := int64(filesystem.Bavail) * int64(filesystem.Bsize)
-	if available-int64(data.Len()) < c.minFree {
-		return fmt.Errorf("image disk cache is preserving the final 128 MiB of free space")
+	if available-int64(data.Len()) < minFree {
+		return fmt.Errorf("image disk cache is preserving the final %d MiB of free space", minFree>>20)
 	}
 
 	temp, err := os.CreateTemp(c.dir, ".image-*.tmp")
@@ -192,6 +197,10 @@ func (c *diskCache) store(key, contentType string, body []byte) error {
 	target := filepath.Join(c.dir, key+".img")
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if int64(data.Len()) > c.maxBytes {
+		_ = os.Remove(tempName)
+		return nil
+	}
 
 	oldSize := int64(0)
 	if old, ok := c.entries[key]; ok {

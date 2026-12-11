@@ -114,6 +114,12 @@ if [ -x "$APP_BIN" ]; then
 elif [ -x "$LEGACY_BIN" ]; then
   cp "$LEGACY_BIN" "${WORK_DIR}/previous"
 fi
+if [ -f "$INIT_SCRIPT" ]; then
+  cp "$INIT_SCRIPT" "${WORK_DIR}/previous.init"
+fi
+if [ -f "$WATCHDOG_BIN" ]; then
+  cp "$WATCHDOG_BIN" "${WORK_DIR}/previous.watchdog"
+fi
 
 stop_old_processes() {
   for proc in /proc/[0-9]*; do
@@ -132,6 +138,21 @@ stop_old_processes() {
 restore_previous() {
   [ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" stop >/dev/null 2>&1 || true
   stop_old_processes
+  if [ -f "${WORK_DIR}/previous.init" ]; then
+    cp "${WORK_DIR}/previous.init" "${INIT_SCRIPT}.rollback.$$"
+    chmod 755 "${INIT_SCRIPT}.rollback.$$"
+    mv -f "${INIT_SCRIPT}.rollback.$$" "$INIT_SCRIPT"
+  else
+    [ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" disable >/dev/null 2>&1 || true
+    rm -f "$INIT_SCRIPT"
+  fi
+  if [ -f "${WORK_DIR}/previous.watchdog" ]; then
+    cp "${WORK_DIR}/previous.watchdog" "${WATCHDOG_BIN}.rollback.$$"
+    chmod 755 "${WATCHDOG_BIN}.rollback.$$"
+    mv -f "${WATCHDOG_BIN}.rollback.$$" "$WATCHDOG_BIN"
+  else
+    rm -f "$WATCHDOG_BIN"
+  fi
   if [ -f "${WORK_DIR}/previous" ]; then
     cp "${WORK_DIR}/previous" "${APP_BIN}.rollback.$$"
     chmod 755 "${APP_BIN}.rollback.$$"
@@ -139,7 +160,7 @@ restore_previous() {
     if [ -x "$INIT_SCRIPT" ] && [ -x "$WATCHDOG_BIN" ]; then
       "$INIT_SCRIPT" enable >/dev/null 2>&1 || true
       "$INIT_SCRIPT" start >/dev/null 2>&1 || true
-      say "已恢复更新前的程序并尝试重新启动服务"
+      say "已恢复更新前的程序与服务脚本并尝试重新启动服务"
     else
       say "已恢复旧程序文件，但服务定义不完整；请保留本次诊断输出"
       nohup "$APP_BIN" >/tmp/beixiaoguo.log 2>&1 </dev/null &
@@ -147,7 +168,7 @@ restore_previous() {
   else
     [ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" disable >/dev/null 2>&1 || true
     [ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" stop >/dev/null 2>&1 || true
-    rm -f "$APP_BIN" "$WATCHDOG_BIN"
+    rm -f "$APP_BIN" "$WATCHDOG_BIN" "$INIT_SCRIPT"
     say "本次没有可回滚的旧程序，已停止并禁用失败的服务"
   fi
 }
@@ -182,7 +203,10 @@ HEALTH=""
 attempt=0
 while [ "$attempt" -lt 25 ]; do
   attempt=$((attempt + 1))
-  HEALTH="$(wget -T 3 -qO- http://127.0.0.1:8780/api/v1/health 2>/dev/null || true)"
+  LISTEN_ADDR="${BEIXIAOGUO_ADDR:-0.0.0.0:8780}"
+  PORT="${LISTEN_ADDR##*:}"
+  case "$PORT" in ''|*[!0-9]*) PORT="8780" ;; esac
+  HEALTH="$(wget -T 3 -qO- "http://127.0.0.1:${PORT}/api/v1/health" 2>/dev/null || true)"
   if [ -n "$HEALTH" ]; then
     break
   fi
@@ -199,7 +223,7 @@ fi
 rm -f "$LEGACY_BIN"
 say "贝小果 v${VERSION} 已启动，且已注册开机自启。"
 say "程序位置：$APP_BIN（重启后保留）"
-say "访问地址：http://N1_IP:8780"
+say "访问地址：http://N1_IP:${PORT}"
 say "健康检查：$HEALTH"
 say "服务状态：$INIT_SCRIPT status"
 say "查看日志：logread | grep -i beixiaoguo（OpenWrt RAM 日志）"

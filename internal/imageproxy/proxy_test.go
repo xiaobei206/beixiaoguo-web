@@ -363,6 +363,9 @@ func TestServeHTTPPromotesPersistentImageAfterRAMIdleEviction(t *testing.T) {
 	p.cacheRAM(item, stale, "image/jpeg")
 	p.mu.Lock()
 	item.lastUsed = time.Now().Add(-8 * 24 * time.Hour)
+	// The production cache scans this map periodically rather than on every
+	// request; simulate that the idle-prune interval has elapsed.
+	p.lastRAMPrune = time.Time{}
 	p.mu.Unlock()
 
 	persistent := []byte("disk-cached-image")

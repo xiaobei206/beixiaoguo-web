@@ -25,10 +25,16 @@ jobs:
         run: echo "version=$(tr -d '\r\n' < VERSION)" >> "$GITHUB_OUTPUT"
       - name: Resolve modules
         run: go mod tidy
+      - name: Build Route B CENC WebAssembly assets
+        run: sh scripts/build-cenc-wasm.sh
       - name: Test
-        run: go test ./...
+        run: go test -race ./...
       - name: Check browser JavaScript syntax
-        run: node --check internal/webui/assets/app.js
+        run: |
+          node --check internal/webui/assets/app.js
+          node --input-type=module --check < internal/webui/assets/route-b.js
+          node --input-type=module --check < internal/webui/assets/cenc-probe.js
+          node --input-type=module --check < internal/webui/assets/wasm-runtime-lifecycle.js
       - name: Smoke-test browser startup and settings
         run: node scripts/check-ui-startup.mjs
       - name: Check N1 installer shell syntax
@@ -39,10 +45,19 @@ jobs:
         run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${{ steps.version.outputs.version }}" -o dist/beixiaoguo-linux-amd64 ./cmd/beixiaoguo
       - name: Build Linux ARM64
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=${{ steps.version.outputs.version }}" -o dist/beixiaoguo-linux-arm64 ./cmd/beixiaoguo
+      - name: Package source archive
+        run: git archive --format=zip --prefix="beixiaoguo-web-v${{ steps.version.outputs.version }}/" HEAD -o "dist/beixiaoguo-web-v${{ steps.version.outputs.version }}-source.zip"
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: beixiaoguo-v${{ steps.version.outputs.version }}-linux
-          path: dist/*
+          path: dist/beixiaoguo-linux-*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload source package
+        uses: actions/upload-artifact@v4
+        with:
+          name: beixiaoguo-web-v${{ steps.version.outputs.version }}-source
+          path: dist/beixiaoguo-web-v${{ steps.version.outputs.version }}-source.zip
           if-no-files-found: error
           retention-days: 14

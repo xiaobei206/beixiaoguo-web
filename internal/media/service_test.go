@@ -1,6 +1,7 @@
 package media
 
 import (
+	"encoding/json"
 	"bytes"
 	"context"
 	"fmt"
@@ -221,5 +222,108 @@ func TestPlaybackActivityHeartbeatAndIdleGrace(t *testing.T) {
 	service.mu.Unlock()
 	if !service.PlaybackActive() {
 		t.Fatal("recent TV media activity was not detected")
+	}
+}
+
+
+func TestPlayInfoRouteBFieldsAreOmittedForProxy(t *testing.T) {
+	info := PlayInfo{
+		EpisodeID: "episode-1",
+		Source:    "/api/v1/media/token",
+		Protected: true,
+		ExpiresAt: time.Unix(1_900_000_000, 0),
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := string(data)
+	if strings.Contains(encoded, "\"" + "clear_key_hex" + "\"") ||
+		strings.Contains(encoded, "\"" + "expires_at_unix" + "\"") {
+		t.Fatalf("proxy playback unexpectedly exposed Route B fields: %s", encoded)
+	}
+}
+
+func TestPlayInfoRouteBFieldsAreSerializedWhenSelected(t *testing.T) {
+	info := PlayInfo{
+		EpisodeID:     "episode-1",
+		Source:        "https://cdn.example/video.mp4",
+		Protected:     true,
+		ClearKeyHex:   "00112233445566778899aabbccddeeff",
+		ExpiresAtUnix: 1_900_000_000,
+		ExpiresAt:     time.Unix(1_900_000_000, 0),
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := string(data)
+	if !strings.Contains(encoded, "\"" + "clear_key_hex" + "\"") ||
+		!strings.Contains(encoded, "\"" + "expires_at_unix" + "\"") {
+		t.Fatalf("Route B playback response is missing direct-playback fields: %s", encoded)
+	}
+}
+
+func TestServeHTTPBoundsRangedResponseAndPreservesUnrangedHead(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), int(maxRangeChunkBytes+128))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var start, end int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil {
+			http.Error(w, "missing range", http.StatusBadRequest)
+			return
+		}
+		if start < 0 || end >= len(payload) || start > end {
+			http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer upstream.Close()
+
+	service := &Service{
+		httpClient: upstream.Client(),
+		logger: log.New(io.Discard, "", 0),
+		validateURL: func(*url.URL) error { return nil },
+		sessions: map[string]*playbackSession{
+			"test-token": {episodeID: "episode-large", sources: []string{upstream.URL},
+				expiresAt: time.Now().Add(time.Minute), prepared: true, size: int64(len(payload))},
+		},
+		streams: make(chan struct{}, maxMediaStreams),
+	}
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/media/test-token", nil)
+	getReq.SetPathValue("token", "test-token")
+	getReq.Header.Set("Range", "bytes=0-")
+	getRec := httptest.NewRecorder()
+	service.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusPartialContent {
+		t.Fatalf("ranged GET status = %d, want 206", getRec.Code)
+	}
+	wantRange := fmt.Sprintf("bytes 0-%d/%d", maxRangeChunkBytes-1, len(payload))
+	if got := getRec.Header().Get("Content-Range"); got != wantRange {
+		t.Fatalf("ranged GET Content-Range = %q, want %q", got, wantRange)
+	}
+	if getRec.Body.Len() != int(maxRangeChunkBytes) {
+		t.Fatalf("ranged GET body size = %d, want %d", getRec.Body.Len(), maxRangeChunkBytes)
+	}
+
+	headReq := httptest.NewRequest(http.MethodHead, "/api/v1/media/test-token", nil)
+	headReq.SetPathValue("token", "test-token")
+	headRec := httptest.NewRecorder()
+	service.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK {
+		t.Fatalf("unranged HEAD status = %d, want 200", headRec.Code)
+	}
+	if got, want := headRec.Header().Get("Content-Length"), strconv.Itoa(len(payload)); got != want {
+		t.Fatalf("unranged HEAD Content-Length = %q, want %q", got, want)
+	}
+	if got := headRec.Header().Get("Content-Range"); got != "" {
+		t.Fatalf("unranged HEAD unexpectedly has Content-Range %q", got)
+	}
+	if headRec.Body.Len() != 0 {
+		t.Fatalf("unranged HEAD body size = %d, want 0", headRec.Body.Len())
 	}
 }

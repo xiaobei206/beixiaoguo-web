@@ -2,6 +2,9 @@ package imageproxy
 
 import (
 	"strings"
+	"fmt"
+	"sync"
+	"time"
 	"testing"
 )
 
@@ -74,4 +77,31 @@ func TestDiskCacheRejectsInvalidKeyAndContentType(t *testing.T) {
 	if err := cache.store(strings.Repeat("d", 64), "text/html", []byte("not-an-image")); err == nil {
 		t.Fatal("non-image content type was accepted")
 	}
+}
+
+func TestDiskCacheStoreConcurrentSetLimits(t *testing.T) {
+	cache, err := newDiskCache(t.TempDir(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.minFree = 0
+	var wg sync.WaitGroup
+	for worker := 0; worker < 4; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 30; i++ {
+				key := fmt.Sprintf("%064x", worker*100+i+1)
+				_ = cache.store(key, "image/jpeg", []byte("small-image"))
+			}
+		}(worker)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 60; i++ {
+			cache.SetLimits(int64(1<<20+(i%2)*1024), 24*time.Hour)
+		}
+	}()
+	wg.Wait()
 }

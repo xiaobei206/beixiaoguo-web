@@ -36,14 +36,21 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Resolve modules
         run: go mod tidy
+      - name: Build Route B CENC WebAssembly assets
+        run: sh scripts/build-cenc-wasm.sh
       - name: Test
-        run: go test ./...
+        run: go test -race ./...
       - name: Check browser JavaScript syntax
-        run: node --check internal/webui/assets/app.js
+        run: |
+          node --check internal/webui/assets/app.js
+          node --input-type=module --check < internal/webui/assets/route-b.js
+          node --input-type=module --check < internal/webui/assets/cenc-probe.js
+          node --input-type=module --check < internal/webui/assets/wasm-runtime-lifecycle.js
       - name: Smoke-test browser startup and settings
         run: node scripts/check-ui-startup.mjs
       - name: Check shell scripts
         run: |
+          sh -n scripts/build-cenc-wasm.sh
           sh -n scripts/install-n1.sh
           sh -n scripts/beixiaoguo.init
           sh -n scripts/beixiaoguo-watchdog.sh
@@ -68,15 +75,9 @@ jobs:
           fail_on_unmatched_files: true
           overwrite_files: true
           body: |
-            ## 本次更新
-            - 修正 N1 网页版本标识遗漏：页脚显示版本、CSS/JS 缓存键和 Go 默认版本统一为 v0.1.38；v0.1.34 虽已正确发布二进制，但静态 HTML 仍残留 0.1.28。
-            - 保留上一版已修复的单剧详情调用链：使用与 Android/iOS 相同的 GetSeries + ListEpisodes，并只对 ANONYMOUS_LIMITED 分集空结果做兼容。
-            - 新增 UI smoke 断言，要求网页页脚、静态资源 cache key、Go 默认版本始终与根目录 VERSION 一致。
-            - 固定沿用自有 openhongguo v1.0.8（与官方 Release tag 对应的 Go module）；详情、排行、弹幕请求同步原生 V5 签名与元数据映射，suggest 继续使用独立 V3 路由。
-            - 播放取源优先尝试 V5 签名的 VideoTab 路由，对临时传输/服务端故障和不可用路由实施有界回退；认证、限流、参数错误和请求取消不会触发主机切换。
-            - 保留匿名身份管理、110001 有界恢复、CENC/Range 媒体代理、缓存、预热及电视接力功能。
-            - 重新测试并编译 Linux ARM64 / AMD64，附 SHA-256 校验文件。
+            ## 贝小果 v${{ steps.meta.outputs.version }}
 
-            Go 单元测试、浏览器 JavaScript 与 UI 冒烟、Shell 语法检查及双架构交叉编译通过后才发布。Release 不等于 N1 已安装；真实 N1 详情与播放仍需设备验收。
+            Go 单元测试（含 race 检查）、WASM 资产内嵌校验、浏览器 JS/UI 冒烟、Shell 语法检查及 Linux AMD64 / ARM64 交叉编译通过后发布。
+            Release 仅发布可执行文件与 SHA-256 校验清单，不会自动更新已部署的 N1 设备。
           files: |
             dist/*

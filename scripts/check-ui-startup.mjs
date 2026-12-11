@@ -12,6 +12,27 @@ assert.ok(mainSource.includes('var version = "' + releaseVersion + '"'), "Go fal
 assert.ok(indexSource.includes("/assets/app.css?v=" + releaseVersion), "CSS cache key must match VERSION");
 assert.ok(indexSource.includes("/assets/app.js?v=" + releaseVersion), "JS cache key must match VERSION");
 assert.ok(indexSource.includes("<span>贝小果 <b>" + releaseVersion + "</b></span>"), "Visible page version must match VERSION");
+const routeBSource = fs.readFileSync(new URL("../internal/webui/assets/route-b.js", import.meta.url), "utf8");
+assert.ok(indexSource.includes('id="playback-backend"'), "Settings must expose the playback backend selector");
+assert.ok(indexSource.includes('value="proxy" selected'), "N1 proxy playback must remain the default");
+assert.ok(indexSource.includes('value="route-b"'), "Route B must be selectable as an alternative");
+assert.ok(source.includes('playQuery.set("transport", "route-b")'), "The browser must explicitly request Route B playback material");
+assert.ok(source.includes("runRouteBContinuous"), "The player must invoke Route B continuous playback");
+assert.ok(routeBSource.includes("export async function runRouteBContinuous"), "The imported Route B module must expose continuous playback");
+const cencProbeSource = fs.readFileSync(new URL("../internal/webui/assets/cenc-probe.js", import.meta.url), "utf8");
+const wasmLifecycleSource = fs.readFileSync(new URL("../internal/webui/assets/wasm-runtime-lifecycle.js", import.meta.url), "utf8");
+assert.ok(source.includes("/assets/route-b.js?v=" + releaseVersion), "app.js must cache-bust route-b.js with VERSION");
+assert.ok(routeBSource.includes("./cenc-probe.js?v=" + releaseVersion), "route-b.js must cache-bust cenc-probe.js with VERSION");
+assert.ok(routeBSource.includes("./wasm-runtime-lifecycle.js?v=" + releaseVersion), "route-b.js must cache-bust wasm-runtime-lifecycle.js with VERSION");
+assert.ok(routeBSource.includes("/assets/wasm_exec.js?v=" + releaseVersion), "route-b.js must cache-bust wasm_exec.js with VERSION");
+assert.ok(routeBSource.includes("/assets/cenc-range.wasm?v=" + releaseVersion), "route-b.js must cache-bust cenc-range.wasm with VERSION");
+assert.ok(cencProbeSource.length > 0 && wasmLifecycleSource.length > 0, "Route B support modules must be present");
+assert.match(cssSource, /\.settings-live\s*\{[^}]*white-space:\s*pre-line/, "Settings live status must preserve line breaks");
+assert.match(cssSource, /\.settings-fields\s*\{[^}]*display:\s*grid/, "Settings fields must use a grid layout");
+for (const selector of [".settings-button", ".settings-dialog", ".settings-form", ".settings-section", ".settings-check", ".settings-hint", ".settings-actions", ".settings-primary", ".settings-secondary", ".detail-retry-wrap"]) {
+  assert.ok(cssSource.includes(selector), "Missing CSS rules for " + selector);
+}
+
 
 const elements = new Map();
 const listeners = new Map();

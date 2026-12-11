@@ -3,3 +3,6 @@
 /tmp/
 *.log
 .DS_Store
+
+/internal/webui/assets/cenc-range.wasm
+/internal/webui/assets/wasm_exec.js

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"sync"
 )
 
 const (
@@ -37,8 +38,13 @@ type Fetch func(offset, count int64) ([]byte, error)
 type Layout struct {
 	block      cipher.Block
 	moovOffset int64
+	moovMu     sync.RWMutex
 	moov       []byte
 	samples    []sample
+
+	fmp4Mu     sync.Mutex
+	fmp4Tracks []*fmp4Track
+	fmp4Moov   []byte
 }
 
 type sample struct {
@@ -109,13 +115,16 @@ func (l *Layout) Decrypt(buf []byte, fileOffset int64) {
 	}
 	end := fileOffset + int64(len(buf))
 
-	// Replace the protected metadata boxes with same-size clear boxes.
+	// Replace protected metadata boxes under a read lock. fMP4 operations
+	// normalize a private copy and keep the original moov immutable.
+	l.moovMu.RLock()
 	moovEnd := l.moovOffset + int64(len(l.moov))
 	if fileOffset < moovEnd && end > l.moovOffset {
 		a := max64(fileOffset, l.moovOffset)
 		b := min64(end, moovEnd)
 		copy(buf[a-fileOffset:b-fileOffset], l.moov[a-l.moovOffset:b-l.moovOffset])
 	}
+	l.moovMu.RUnlock()
 
 	// Decrypt only samples that intersect this byte range.
 	i := l.firstSampleEndingAfter(fileOffset)

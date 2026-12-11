@@ -279,6 +279,9 @@ acquired:
 	if err != nil {
 		return nil, err
 	}
+	if parsed, parseErr := url.Parse(requestURI); parseErr == nil {
+		requestURI = canonicalRequestURI(parsed)
+	}
 	s.storeCached(operation+":"+requestURI, raw, cacheTTL(operation))
 	s.updatePreheat(func(st *preheatStatus) { st.APIPages++ })
 	return raw, nil
@@ -359,10 +362,18 @@ func (s *Server) preheatNewReleases(ctx context.Context, target int) ([]string, 
 
 func (s *Server) preheatRank(ctx context.Context, target int) ([]string, error) {
 	cursor := ""
+	content := ""
+	board := ""
 	count := 0
 	covers := make([]string, 0, target)
 	for pageNo := 0; pageNo < 20 && count < target; pageNo++ {
 		params := url.Values{}
+		if content != "" && content != "all" {
+			params.Set("content", content)
+		}
+		if board != "" {
+			params.Set("board", board)
+		}
 		if cursor != "" {
 			params.Set("cursor", cursor)
 		}
@@ -372,7 +383,9 @@ func (s *Server) preheatRank(ctx context.Context, target int) ([]string, error) 
 		}
 		var page *model.ShortRanking
 		_, err := s.preheatCall(ctx, "short-rank", uri, func(callCtx context.Context) (any, error) {
-			result, callErr := s.client.ShortRank(callCtx, sdk.ShortRankQuery{Cursor: cursor})
+			result, callErr := s.client.ShortRank(callCtx, sdk.ShortRankQuery{
+				Content: content, Board: board, Cursor: cursor,
+			})
 			page = result
 			return result, callErr
 		})
@@ -381,6 +394,14 @@ func (s *Server) preheatRank(ctx context.Context, target int) ([]string, error) 
 		}
 		if page == nil || len(page.Items) == 0 {
 			break
+		}
+		if pageNo == 0 {
+			if pageContent := strings.TrimSpace(page.Content); pageContent != "" && !strings.EqualFold(pageContent, "all") {
+				content = pageContent
+			}
+			if strings.TrimSpace(page.Board) != "" {
+				board = strings.TrimSpace(page.Board)
+			}
 		}
 		count += len(page.Items)
 		s.updatePreheat(func(st *preheatStatus) { st.ItemsReady += len(page.Items) })

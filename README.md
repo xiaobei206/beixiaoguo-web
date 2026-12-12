@@ -1,3 +1,11 @@
+> 当前版本：**0.1.42**
+
+## 0.1.42 — 同步 openhongguo v1.1.0（2026-12-12）
+
+- Go module 精确升级至自有 `openhongguo v1.1.0`（tag commit `a2f0299e02a2a7a83d2a70de2ba3cff377d3c9a9`），不跟随滚动 main。
+- 保留 Route B CENC WASM 生成、SDK API、图片缓存、N1 部署与电视接力逻辑；重新执行 race tests、浏览器 smoke 与 Linux AMD64/ARM64 交叉编译。
+- GitHub Release 只发布二进制与 SHA-256，不会自动更新 N1 设备；安装后仍需重启服务并验证 health 与实际播放。
+
 ## 0.1.41 — 修复媒体 Range 与 HTTPS 反代兼容性（2026-12-11）
 
 - 媒体代理仅截断显式 Range 请求；无 Range 的 HEAD 保持完整 200 响应，媒体上游每主机最多 8 个连接。
@@ -22,7 +30,7 @@
 
 ## 0.1.38 — 同步 openhongguo v1.0.8 HEVC DPB 修复（2026-12-08）
 
-- Go module 的 require/replace 精确固定到自有 `openhongguo v1.0.8`（tag commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`），不跟随滚动 main。
+- Go module 的 require/replace 精确固定到自有 `openhongguo v1.1.0`（tag commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`），不跟随滚动 main。
 - 同步 SDK HEVC VPS/DPB 感知 level 归一化修复：level 选择同时考虑画面尺寸、帧率和 VPS 声明的 DPB 容量，避免参考帧需求较高的 1080p 流被错误降级。
 - SDK 的 MiniReel 独立播放身份、两小时缓存、V5 VideoTab 优先与有界回退继续保留；N1 Web 的详情/分集调用链、CENC/Range、图片 RAM/闪存缓存、预热和 TV 接力不变。
 - Go 单测、浏览器 JS/UI smoke、Shell 语法及 Linux AMD64/ARM64 交叉编译由本次 Release workflow 重新验证。
@@ -68,7 +76,7 @@
 
 面向家庭局域网的短剧 Web 客户端。后端使用 Go，前端使用原生 TypeScript/JavaScript、HTML 与 CSS；构建后由一个 Go 可执行文件提供网页和 API。
 
-> 当前版本：**0.1.41**
+
 >
 > 本项目是非官方个人项目，与红果短剧及其运营方无关联。请遵守内容平台的服务条款与适用法律，仅访问有权访问的内容。
 

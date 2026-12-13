@@ -172,7 +172,7 @@ func TestParsePhoneHandoffDiscoveryService(t *testing.T) {
 }
 
 func TestParseTVDiscoveryRemainsTV(t *testing.T) {
-	instance := "hongguoTV-1234._hongguotv._tcp.local."
+	instance := "hongguotv-1234._hongguotv._tcp.local."
 	state := newDiscoveryState()
 	packet := make([]byte, 12)
 	binary.BigEndian.PutUint16(packet[6:8], 1)

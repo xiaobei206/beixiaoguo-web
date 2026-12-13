@@ -138,3 +138,44 @@ func TestParseAAAARecord(t *testing.T) {
 		t.Fatalf("AAAA address = %q, want fe80::1", got)
 	}
 }
+
+
+func TestParsePhoneHandoffDiscoveryService(t *testing.T) {
+	instance := "kaixinguo-phone._kaixinguo-handoff._tcp.local."
+	host := "phone.local."
+	state := newDiscoveryState()
+	packetWithOne := func(record []byte) []byte {
+		packet := make([]byte, 12)
+		binary.BigEndian.PutUint16(packet[6:8], 1)
+		return append(packet, record...)
+	}
+	if err := parsePacket(packetWithOne(rr(phoneServiceType, 12, dnsName(instance))), state); err != nil {
+		t.Fatal(err)
+	}
+	srv := make([]byte, 6)
+	binary.BigEndian.PutUint16(srv[4:6], 45321)
+	srv = append(srv, dnsName(host)...)
+	if err := parsePacket(packetWithOne(rr(instance, 33, srv)), state); err != nil { t.Fatal(err) }
+	txt := []byte{}
+	for _, value := range []string{"deviceid=phone-123", "label=开心果 Android", "manufacturer=Google", "model=Pixel", "protocol=1"} {
+		txt = append(txt, byte(len(value)))
+		txt = append(txt, value...)
+	}
+	if err := parsePacket(packetWithOne(rr(instance, 16, txt)), state); err != nil { t.Fatal(err) }
+	if err := parsePacket(packetWithOne(rr(host, 1, []byte{192, 168, 60, 99})), state); err != nil { t.Fatal(err) }
+	devices := state.devices()
+	if len(devices) != 1 { t.Fatalf("found %d devices", len(devices)) }
+	got := devices[0]
+	if got.DeviceType != "phone" || got.DeviceID != "phone-123" || got.Port != 45321 || got.Host != "192.168.60.99" {
+		t.Fatalf("unexpected phone device: %+v", got)
+	}
+}
+
+func TestParseTVDiscoveryRemainsTV(t *testing.T) {
+	instance := "hongguoTV-1234._hongguotv._tcp.local."
+	state := newDiscoveryState()
+	packet := make([]byte, 12)
+	binary.BigEndian.PutUint16(packet[6:8], 1)
+	if err := parsePacket(append(packet, rr(serviceType, 12, dnsName(instance))...), state); err != nil { t.Fatal(err) }
+	if state.serviceTypes[instance] != serviceType { t.Fatalf("TV service type lost: %#v", state.serviceTypes) }
+}

@@ -1328,7 +1328,7 @@
         '<option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>' +
         '<option value="2.5">2.5×</option><option value="3">3×</option></select></label>' +
         '' +
-        '<button id="player-cast" class="player-action" type="button" title="投屏到 hongguoTV">投屏</button>' +
+        '<button id="player-cast" class="player-action" type="button" title="接力到其他设备">接力</button>' +
         '<button id="player-pip" class="player-action" type="button" hidden>画中画</button>' +
         '<button id="player-web-fullscreen" class="player-action" type="button" aria-pressed="false">网页全屏</button>' +
         '<button id="player-fullscreen" class="player-action" type="button">系统全屏</button>' +
@@ -1340,7 +1340,7 @@
         '<div id="playback-status" class="playback-status" role="status">选择集数开始播放</div></section>' +
         '<h3 class="episode-heading">选集</h3><div class="episode-grid">' +
         episodes.map((ep) => '<button class="episode-chip" type="button" data-episode-id="' + escapeHTML(ep.id) + '" data-episode-number="' + escapeHTML(ep.number || "") + '"' + (ep.playable === false ? ' disabled title="当前分集不可播放"' : '') + '>' + escapeHTML("第 " + (ep.number || "") + " 集") + '</button>').join("") +
-        '</div><div class="player-note">支持 0.5–3 倍速、按住临时 2×、上下滑切集和自动连播。视频仍由 N1 按需读取与解密；投屏通过局域网交给 hongguoTV。</div>';
+        '</div><div class="player-note">支持 0.5–3 倍速、按住临时 2×、上下滑切集和自动连播。视频仍由 N1 按需读取与解密；接力只发送剧集、集数和播放进度。</div>';
 
       const detailCoverImage = body.querySelector(".detail-hero img");
       if (detailCoverImage) {
@@ -1707,23 +1707,23 @@
     const playback = state.playback;
     const episode = playback.episodes[playback.index];
     if (!episode || !playback.seriesId) {
-      showToast("请先播放一集，再投屏到电视");
+      showToast("请先播放一集，再发起设备接力");
       return;
     }
     const dialog = $("#cast-dialog");
     const content = $("#cast-dialog-content");
-    content.innerHTML = '<div class="empty-state">正在搜索局域网内的 hongguoTV…</div>';
+    content.innerHTML = '<div class="empty-state">正在搜索局域网内可接力的设备…</div>';
     if (!dialog.open) dialog.showModal();
     try {
       const result = await request("/api/v1/tv/devices");
       const devices = result.devices || [];
       if (!devices.length) {
-        content.innerHTML = '<div class="cast-empty">没有发现电视。请确认电视已打开 hongguoTV，并且 N1、手机和电视在同一局域网，路由器允许 mDNS 组播。</div>';
+        content.innerHTML = '<div class="cast-empty">没有发现可接力设备。请在目标设备开启“接力播放”，并确保它与 N1 位于同一局域网且允许 mDNS 组播。</div>';
         return;
       }
       content.innerHTML = devices.map((device) =>
         '<button type="button" class="cast-device" data-device-id="' + escapeHTML(device.device_id) + '">' +
-        '<span class="cast-tv-icon">▣</span><span><strong>' + escapeHTML(device.name || "hongguoTV") + '</strong>' +
+        '<span class="cast-tv-icon">' + (device.device_type === "phone" ? "📱" : "▣") + '</span><span><strong>' + escapeHTML(device.name || (device.device_type === "phone" ? "手机" : "电视")) + '</strong>' +
         '<small>' + escapeHTML([device.manufacturer,device.model,device.code ? "编号 " + device.code : ""].filter(Boolean).join(" · ")) + '</small></span><span class="cast-chevron">›</span></button>'
       ).join("");
       content.querySelectorAll(".cast-device").forEach((button) => {
@@ -1744,20 +1744,20 @@
             });
             if (reply.accepted) {
               $("#web-player").pause();
-              showToast("已交给 " + (reply.device_name || "电视") + " 播放");
+              showToast("已交给 " + (reply.device_name || "目标设备") + " 继续播放");
               dialog.close();
             } else {
               button.disabled = false;
-              showToast(reply.message || "电视没有接受播放任务");
+              showToast(reply.message || "目标设备没有接受播放任务");
             }
           } catch (error) {
             button.disabled = false;
-            showToast(error.message || "投屏失败");
+            showToast(error.message || "设备接力失败");
           }
         });
       });
     } catch (error) {
-      content.innerHTML = '<div class="cast-empty">' + escapeHTML(error.message || "电视搜索失败") + '</div>';
+      content.innerHTML = '<div class="cast-empty">' + escapeHTML(error.message || "设备搜索失败") + '</div>';
     }
   }
 

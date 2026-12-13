@@ -20,11 +20,13 @@ import (
 
 const (
 	serviceType = "_hongguotv._tcp.local."
+	phoneServiceType = "_kaixinguo-handoff._tcp.local."
 	mdnsAddress = "224.0.0.251:5353"
 	protocolV1 = 1
 )
 
 type Device struct {
+	DeviceType string `json:"device_type"`
 	DeviceID string `json:"device_id"`
 	Name string `json:"name"`
 	Manufacturer string `json:"manufacturer,omitempty"`
@@ -67,6 +69,7 @@ type discoveryState struct {
 	srvs map[string]srvRecord
 	txt map[string]map[string]string
 	addresses map[string]string
+	serviceTypes map[string]string
 }
 
 func newDiscoveryState() *discoveryState {
@@ -75,6 +78,7 @@ func newDiscoveryState() *discoveryState {
 		srvs:make(map[string]srvRecord),
 		txt:make(map[string]map[string]string),
 		addresses:make(map[string]string),
+		serviceTypes:make(map[string]string),
 	}
 }
 
@@ -151,7 +155,7 @@ func (s *Service) Discover(ctx context.Context, duration time.Duration) ([]Devic
 	state:=newDiscoveryState()
 	queryAttempts:=0
 	sendQueries:=func() error {
-		queries:=[]dnsQuery{{name:serviceType,qtype:12}}
+		queries:=[]dnsQuery{{name:serviceType,qtype:12},{name:phoneServiceType,qtype:12}}
 		seen:=map[string]bool{serviceType+"/12":true}
 		addQuery:=func(name string,qtype uint16) {
 			key:=name+"/"+fmt.Sprint(qtype)
@@ -302,6 +306,7 @@ func (state *discoveryState) devices() []Device {
 		name:=strings.TrimSpace(attrs["label"])
 		if name=="" {name=strings.TrimSuffix(strings.Split(instance,".")[0],".")}
 		out=append(out,Device{
+			DeviceType:map[bool]string{true:"phone",false:"tv"}[state.serviceTypes[instance]==phoneServiceType],
 			DeviceID:deviceID,Name:name,Manufacturer:attrs["manufacturer"],Model:attrs["model"],
 			Code:attrs["code"],ServiceName:instance,Host:host,Port:srv.port,
 		})
@@ -444,7 +449,7 @@ func parsePacket(packet []byte,state *discoveryState) error {
 		dataStart:=offset
 		switch typ {
 		case 12: // PTR
-			target,_,err:=readDNSName(packet,dataStart);if err==nil && name==serviceType {state.instances[target]=true}
+			target,_,err:=readDNSName(packet,dataStart);if err==nil && (name==serviceType || name==phoneServiceType) {state.instances[target]=true;state.serviceTypes[target]=name}
 		case 33: // SRV
 			if length>=7 {
 				port:=int(packet[dataStart+4])<<8|int(packet[dataStart+5])

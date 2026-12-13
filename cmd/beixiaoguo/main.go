@@ -18,6 +18,7 @@ import (
 	"github.com/xiaobei206/beixiaoguo-web/internal/api"
 )
 
+// Version is kept in sync with the release VERSION file.
 var version = "0.1.43"
 
 func main() {

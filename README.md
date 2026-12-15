@@ -1,4 +1,11 @@
-> 当前版本：**0.1.43**
+> 当前版本：**0.1.44**
+
+## 0.1.44 — OpenHongGuo v1.1.3 明文视频 DRM 误判修复（2026-12-15）
+
+- Go module 精确升级至自有正式 SDK `v1.1.3`（tag commit `1709879da9a20c520e66fc12aeaacadd3419011f`）。
+- 修复明文 `video_tab` 视频因遗留 `gear_des_key` / `check_info` 元数据被错误识别为 DRM、进而因缺少内容密钥而无法起播的问题；真正加密媒体的 CENC 路径不变。
+- CI/正式 Release 重新执行 Go race tests、浏览器启动/设置 smoke、WASM 资产构建与 Linux AMD64 / ARM64 交叉编译。Release 仅提供二进制及 SHA-256，不自动更新 N1 设备。
+
 
 ## 0.1.43 — 手机与电视通用接力发现（2026-12-13）
 

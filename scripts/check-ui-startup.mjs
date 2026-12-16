@@ -457,8 +457,8 @@ assert.match(source, /function handleGridImageError/, "Catalogue images must hav
 assert.match(source, /data-original-src=/, "Catalogue cards must keep the original image URL for retry");
 assert.match(source, /_bxg_retry=/, "A failed image must be retried with a fresh browser cache key");
 assert.match(source, /image\.replaceWith\(placeholder\)/, "A twice-failed image must show the standard placeholder instead of a broken-image icon");
-const imageErrorHandler = listeners.get("#series-grid")?.get("error");
-assert.equal(typeof imageErrorHandler, "function", "The catalogue grid must capture image load errors");
+const imageErrorHandler = documentListeners.get("error")?.[0];
+assert.equal(typeof imageErrorHandler, "function", "The document must capture load errors for all page images");
 let imageFallback = null;
 imageErrorHandler({
   target: {

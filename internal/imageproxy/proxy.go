@@ -3,8 +3,7 @@ package imageproxy
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
+		"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
@@ -157,9 +156,10 @@ func (p *Proxy) Register(raw string) string {
 			return "/api/v1/images/"+token
 		}
 	}
-	random:=make([]byte,16)
-	if _,err:=rand.Read(random);err!=nil {return ""}
-	token:=hex.EncodeToString(random)
+	// The token is derived from the canonical source key so persisted cover URLs
+	// remain stable across N1 restarts. The query string is intentionally excluded
+	// from the source key because CDN signatures can rotate.
+	token:=sourceKey[:32]
 	p.byToken[token]=&entry{token:token,sourceKey:sourceKey,sourceURL:raw,expiresAt:now.Add(entryLifetime),lastUsed:now}
 	p.bySource[sourceKey]=token
 	return "/api/v1/images/"+token
@@ -235,6 +235,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter,r *http.Request) {
 	}
 	if item==nil {
 		p.mu.Unlock()
+		// Stable tokens can outlive the in-memory registry. If the image is still
+		// present in the persistent cache, serve it without requiring the old URL.
+		if p.disk != nil {
+			if cached, contentType, ok := p.disk.loadByPrefix(token); ok {
+				writeImageResponse(w, r, cached, contentType, "")
+				return
+			}
+		}
+		w.Header().Set("X-BXG-Image-Error", "TOKEN_NOT_FOUND")
 		http.NotFound(w,r)
 		return
 	}
@@ -262,6 +271,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter,r *http.Request) {
 				if errors.Is(err, errImageQueueFull) {
 					status = http.StatusServiceUnavailable
 					w.Header().Set("Retry-After", "2")
+					w.Header().Set("X-BXG-Image-Error", "QUEUE_FULL")
+				} else if strings.Contains(strings.ToLower(err.Error()), "browser-compatible") {
+					w.Header().Set("X-BXG-Image-Error", "UNSUPPORTED_FORMAT")
+				} else {
+					w.Header().Set("X-BXG-Image-Error", "UPSTREAM_ERROR")
 				}
 				p.logger.Printf("image proxy failed source_host=%q error=%q", host, err.Error())
 				http.Error(w, "cover image temporarily unavailable", status)
@@ -272,19 +286,30 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter,r *http.Request) {
 		}
 	}
 
-	w.Header().Set("Content-Type",contentType)
+	writeImageResponse(w, r, body, contentType, etag)
+}
+
+func writeImageResponse(w http.ResponseWriter, r *http.Request, body []byte, contentType, etag string) {
+	if etag == "" {
+		sum := sha256.Sum256(body)
+		etag = "\"" + hex.EncodeToString(sum[:]) + "\""
+	}
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=604800, stale-while-revalidate=2592000, stale-if-error=2592000")
-	w.Header().Set("ETag",etag)
-	w.Header().Set("X-Content-Type-Options","nosniff")
-	w.Header().Set("Vary","Accept")
-	if r.Header.Get("If-None-Match")==etag {
+	w.Header().Set("ETag", etag)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Vary", "Accept")
+	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	w.Header().Set("Content-Length",strconv.Itoa(len(body)))
-	if r.Method==http.MethodHead {return}
-	_,_=w.Write(body)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(body)
 }
+
 
 // officialJPEGVariant returns the browser-compatible JPEG rendition published by
 // the official image CDN for eligible Red Fruit HEIC covers. It is deliberately
@@ -320,6 +345,65 @@ func officialJPEGVariant(raw string) (string, bool) {
 	return u.String(), true
 }
 
+func browserImageVariantCandidates(raw string) []string {
+	candidates := make([]string, 0, 4)
+	appendUnique := func(candidate string) {
+		for _, existing := range candidates {
+			if existing == candidate {
+				return
+			}
+		}
+		candidates = append(candidates, candidate)
+	}
+	if official, ok := officialJPEGVariant(raw); ok {
+		appendUnique(official)
+	}
+
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return candidates
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	knownCDN := host == "fqnovelpic.com" || strings.HasSuffix(host, ".fqnovelpic.com") ||
+		host == "byteimg.com" || strings.HasSuffix(host, ".byteimg.com") ||
+		host == "douyinpic.com" || strings.HasSuffix(host, ".douyinpic.com") ||
+		host == "pstatp.com" || strings.HasSuffix(host, ".pstatp.com")
+	if !knownCDN {
+		return candidates
+	}
+	lowerPath := strings.ToLower(u.Path)
+	extIndex := strings.LastIndex(u.Path, ".")
+	if extIndex < 0 {
+		return candidates
+	}
+	ext := lowerPath[extIndex:]
+	if ext != ".heic" && ext != ".heif" {
+		return candidates
+	}
+	// Keep the original signed query for CDNs that authorize each rendition URL.
+	for _, replacement := range []string{".jpeg", ".jpg", ".webp"} {
+		clone := *u
+		clone.Path = u.Path[:extIndex] + replacement
+		clone.RawPath = ""
+		appendUnique(clone.String())
+	}
+	return candidates
+}
+
+func isBrowserDecodableImage(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err == nil {
+		contentType = mediaType
+	}
+	contentType = strings.ToLower(strings.TrimSpace(contentType))
+	if !strings.HasPrefix(contentType, "image/") {
+		return false
+	}
+	return contentType != "image/heic" && contentType != "image/heif" &&
+		contentType != "image/heic-sequence" && contentType != "image/heif-sequence"
+}
+
+
 var errImageQueueFull = errors.New("image proxy request queue is full")
 
 func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, string, string, error) {
@@ -349,10 +433,15 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 		return nil, "", "", fmt.Errorf("invalid cover source")
 	}
 
-	if variantURL, ok := officialJPEGVariant(raw); ok {
-		body, contentType, variantErr := p.fetchSource(ctx, raw, variantURL, true)
-		if variantErr == nil {
+	officialURL, hasOfficialURL := officialJPEGVariant(raw)
+	for _, variantURL := range browserImageVariantCandidates(raw) {
+		requireJPEG := hasOfficialURL && variantURL == officialURL
+		body, contentType, variantErr := p.fetchSource(ctx, raw, variantURL, requireJPEG)
+		if variantErr == nil && isBrowserDecodableImage(contentType) {
 			return p.cacheFetched(item, body, contentType)
+		}
+		if variantErr == nil {
+			variantErr = fmt.Errorf("image variant is not browser-compatible")
 		}
 		if ctx.Err() != nil {
 			return nil, "", "", ctx.Err()
@@ -360,13 +449,15 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 		if errors.Is(variantErr, errImageQueueFull) {
 			return nil, "", "", variantErr
 		}
-		p.logger.Printf("image proxy JPEG variant failed source_host=%q error=%q; falling back to original",
-			sourceURL.Hostname(), variantErr.Error())
+		p.logger.Printf("image proxy rendition failed source_host=%q error=%q", sourceURL.Hostname(), variantErr.Error())
 	}
 
 	body, contentType, err := p.fetchSource(ctx, raw, raw, false)
 	if err != nil {
 		return nil, "", "", err
+	}
+	if !isBrowserDecodableImage(contentType) {
+		return nil, "", "", fmt.Errorf("cover image format is not browser-compatible and no compatible rendition was available")
 	}
 	return p.cacheFetched(item, body, contentType)
 }
@@ -437,7 +528,15 @@ func (p *Proxy) fetchSource(ctx context.Context, sourceRaw, requestRaw string, r
 		// The file signature is authoritative for this known JPEG endpoint.
 		contentType = "image/jpeg"
 	} else {
-		if contentType == "" || strings.EqualFold(contentType, "application/octet-stream") {
+		lowerContentType := strings.ToLower(contentType)
+		sniffed := sniffImageMIME(body)
+		if sniffed != "" && (contentType == "" ||
+			strings.EqualFold(contentType, "application/octet-stream") ||
+			strings.Contains(lowerContentType, "heic") ||
+			strings.Contains(lowerContentType, "heif") ||
+			!strings.HasPrefix(lowerContentType, "image/")) {
+			contentType = sniffed
+		} else if contentType == "" || strings.EqualFold(contentType, "application/octet-stream") {
 			contentType = http.DetectContentType(body)
 		}
 		if !strings.HasPrefix(strings.ToLower(contentType), "image/") {
@@ -452,6 +551,35 @@ func (p *Proxy) fetchSource(ctx context.Context, sourceRaw, requestRaw string, r
 func hasJPEGSignature(body []byte) bool {
 	return len(body) >= 3 && body[0] == 0xff && body[1] == 0xd8 && body[2] == 0xff
 }
+
+func sniffImageMIME(body []byte) string {
+	if hasJPEGSignature(body) {
+		return "image/jpeg"
+	}
+	if len(body) >= 8 && bytes.Equal(body[:8], []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}) {
+		return "image/png"
+	}
+	if len(body) >= 12 && string(body[:4]) == "RIFF" && string(body[8:12]) == "WEBP" {
+		return "image/webp"
+	}
+	if len(body) >= 12 && string(body[4:8]) == "ftyp" {
+		brand := strings.ToLower(string(body[8:12]))
+		switch brand {
+		case "heic", "heix", "hevc", "hevx", "heim", "heis":
+			return "image/heic"
+		case "mif1", "msf1", "heif":
+			return "image/heif"
+		case "avif", "avis":
+			return "image/avif"
+		}
+	}
+	detected := http.DetectContentType(body)
+	if strings.HasPrefix(strings.ToLower(detected), "image/") {
+		return detected
+	}
+	return ""
+}
+
 
 func (p *Proxy) cacheRAM(item *entry, body []byte, contentType string) string {
 	sum := sha256.Sum256(body)
@@ -730,18 +858,33 @@ func (p *Proxy) removeLocked(token string) {
 }
 
 func (p *Proxy) evictLocked(keep string) {
-	for p.cacheBytes>p.ramLimitBytes {
+	for p.cacheBytes > p.ramLimitBytes {
 		var victim *entry
-		for token,item:=range p.byToken {
-			if token==keep {continue}
-			if victim==nil || item.lastUsed.Before(victim.lastUsed) {victim=item}
+		for token, item := range p.byToken {
+			// An empty entry frees no bytes; selecting it repeatedly can spin forever
+			// while this global mutex is held.
+			if token == keep || len(item.body) == 0 {
+				continue
+			}
+			if victim == nil || item.lastUsed.Before(victim.lastUsed) {
+				victim = item
+			}
 		}
-		if victim==nil {break}
-		p.cacheBytes-=int64(len(victim.body))
-		victim.body=nil
-		victim.contentType=""
-		victim.etag=""
-		victim.cachedAt=time.Time{}
+		if victim == nil {
+			// Repair accounting if it drifted, then leave any oversized kept item
+			// cached rather than looping indefinitely.
+			var actual int64
+			for _, item := range p.byToken {
+				actual += int64(len(item.body))
+			}
+			p.cacheBytes = actual
+			break
+		}
+		p.cacheBytes -= int64(len(victim.body))
+		victim.body = nil
+		victim.contentType = ""
+		victim.etag = ""
+		victim.cachedAt = time.Time{}
 	}
 }
 

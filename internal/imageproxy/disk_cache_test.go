@@ -66,6 +66,32 @@ func TestDiskCachePersistsAndEvictsLeastRecentlyUsed(t *testing.T) {
 	}
 }
 
+func TestDiskCacheLoadByPrefixAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	key := strings.Repeat("a", 64)
+	cache, err := newDiskCache(dir, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.minFree = 0
+	want := []byte("persistent-cover")
+	if err := cache.store(key, "image/jpeg", want); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := newDiskCache(dir, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, contentType, ok := reopened.loadByPrefix(key[:32])
+	if !ok || contentType != "image/jpeg" || string(got) != string(want) {
+		t.Fatalf("prefix load=%q, %q, %t", got, contentType, ok)
+	}
+	if _, _, ok := reopened.loadByPrefix("../invalid-prefix"); ok {
+		t.Fatal("invalid prefix unexpectedly matched a disk cache entry")
+	}
+}
+
+
 func TestDiskCacheRejectsInvalidKeyAndContentType(t *testing.T) {
 	cache, err := newDiskCache(t.TempDir(), 1024)
 	if err != nil {

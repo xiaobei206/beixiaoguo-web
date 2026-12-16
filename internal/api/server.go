@@ -539,7 +539,7 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, operation string, c
 	var stale []byte
 	if ttl := cacheTTL(operation); ttl > 0 {
 		if cached, ok := s.getCached(cacheKey); ok {
-			s.writeOperationPayload(w, operation, cached)
+			s.writePayload(w, cached)
 			return
 		}
 		stale, _ = s.getStaleCached(cacheKey)

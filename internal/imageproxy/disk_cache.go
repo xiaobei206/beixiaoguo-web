@@ -31,6 +31,7 @@ type diskCache struct {
 	minFree  int64
 	bytes    int64
 	entries  map[string]diskFile
+	byPrefix map[string]string
 }
 
 func newDiskCache(dir string, maxBytes int64) (*diskCache, error) {
@@ -54,6 +55,7 @@ func newDiskCache(dir string, maxBytes int64) (*diskCache, error) {
 		lifetime: diskCacheLifetime,
 		minFree:  minDiskFreeBytes,
 		entries:  make(map[string]diskFile),
+		byPrefix: make(map[string]string),
 	}
 	files, err := os.ReadDir(dir)
 	if err != nil {
@@ -81,6 +83,7 @@ func newDiskCache(dir string, maxBytes int64) (*diskCache, error) {
 			size:     fileInfo.Size(),
 			lastUsed: fileInfo.ModTime(),
 		}
+		cache.byPrefix[key[:32]] = key
 		cache.bytes += fileInfo.Size()
 	}
 	cache.evictLocked("")
@@ -98,6 +101,34 @@ func validDiskKey(key string) bool {
 	}
 	return true
 }
+
+func validDiskTokenPrefix(prefix string) bool {
+	if len(prefix) != 32 {
+		return false
+	}
+	for _, char := range prefix {
+		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// loadByPrefix lets a stable same-origin image token recover an image that was
+// persisted before the service restarted, without persisting signed CDN URLs.
+func (c *diskCache) loadByPrefix(prefix string) ([]byte, string, bool) {
+	if c == nil || !validDiskTokenPrefix(prefix) {
+		return nil, "", false
+	}
+	c.mu.Lock()
+	key := c.byPrefix[prefix]
+	c.mu.Unlock()
+	if key == "" {
+		return nil, "", false
+	}
+	return c.load(key)
+}
+
 
 func (c *diskCache) load(key string) ([]byte, string, bool) {
 	if c == nil || !validDiskKey(key) {
@@ -235,6 +266,7 @@ func (c *diskCache) store(key, contentType string, body []byte) error {
 		size:     int64(data.Len()),
 		lastUsed: time.Now(),
 	}
+	c.byPrefix[key[:32]] = key
 	return nil
 }
 
@@ -258,6 +290,9 @@ func (c *diskCache) removeLocked(key string) {
 		c.bytes = 0
 	}
 	delete(c.entries, key)
+	if len(key) >= 32 && c.byPrefix[key[:32]] == key {
+		delete(c.byPrefix, key[:32])
+	}
 }
 
 func (c *diskCache) evictLocked(keep string) {

@@ -62,6 +62,36 @@ func TestServeHTTPCachesAndRevalidatesFromRAM(t *testing.T) {
 	if calls!=1 {t.Fatalf("upstream calls=%d, want 1",calls)}
 }
 
+func TestEvictLockedSkipsEmptyEntries(t *testing.T) {
+	p := New()
+	p.ramLimitBytes = 1
+	now := time.Now()
+	p.byToken = map[string]*entry{
+		"empty": {token: "empty", lastUsed: now.Add(-3 * time.Hour)},
+		"victim": {token: "victim", body: []byte("v"), lastUsed: now.Add(-2 * time.Hour)},
+		"keep": {token: "keep", body: []byte("k"), lastUsed: now},
+	}
+	p.cacheBytes = 2
+
+	p.mu.Lock()
+	p.evictLocked("keep")
+	p.mu.Unlock()
+
+	if p.cacheBytes != 1 {
+		t.Fatalf("cacheBytes=%d, want 1 after evicting one real body", p.cacheBytes)
+	}
+	if len(p.byToken["victim"].body) != 0 {
+		t.Fatal("least-recently-used non-empty body was not evicted")
+	}
+	if p.byToken["empty"].body != nil {
+		t.Fatal("empty entry unexpectedly acquired a body")
+	}
+	if string(p.byToken["keep"].body) != "k" {
+		t.Fatal("keep entry was evicted")
+	}
+}
+
+
 func TestValidateURL(t *testing.T) {
 	for _,raw:=range []string{"file:///etc/passwd","http://127.0.0.1/image","https://192.168.1.2/a","https://example.com:8443/a"} {
 		u,_:=url.Parse(raw)
@@ -244,7 +274,7 @@ func TestServeHTTPUsesOfficialJPEGVariant(t *testing.T) {
 	}
 }
 
-func TestServeHTTPFallsBackWhenOfficialVariantIsNotJPEG(t *testing.T) {
+func TestServeHTTPDoesNotReturnUndecodableHEIC(t *testing.T) {
 	source := "https://p3-fqnovelpic.byteimg.com/novel-pic/cover.heic~tplv-existing.heic?signature=one"
 	p := New()
 	tokenURL := p.Register(source)
@@ -269,21 +299,47 @@ func TestServeHTTPFallsBackWhenOfficialVariantIsNotJPEG(t *testing.T) {
 	rec := httptest.NewRecorder()
 	p.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status=%d body=%q, want HTTP 502 instead of an undecodable image", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("Content-Type"); got != "image/heic" {
-		t.Fatalf("fallback Content-Type=%q, want image/heic", got)
+	if got := rec.Header().Get("X-BXG-Image-Error"); got != "UNSUPPORTED_FORMAT" {
+		t.Fatalf("X-BXG-Image-Error=%q, want UNSUPPORTED_FORMAT", got)
 	}
-	if rec.Body.String() != string(originalBytes) {
-		t.Fatalf("fallback body=%q, want %q", rec.Body.String(), originalBytes)
-	}
-	if len(requested) != 2 ||
+	if len(requested) != 5 ||
 		!strings.Contains(requested[0], "p3-novel.byteimg.com") ||
-		!strings.Contains(requested[1], "p3-fqnovelpic.byteimg.com") {
-		t.Fatalf("expected variant then original fallback, got %v", requested)
+		!strings.Contains(requested[len(requested)-1], "p3-fqnovelpic.byteimg.com") {
+		t.Fatalf("expected official rendition, alternate variants, then original fallback; got %v", requested)
+	}
+	if rec.Body.String() == string(originalBytes) {
+		t.Fatal("raw HEIC bytes must not be reported as a successful browser image")
 	}
 }
+
+func TestSniffImageMIMERecognizesHEICAndAVIF(t *testing.T) {
+	if got := sniffImageMIME([]byte("0000ftypheic")); got != "image/heic" {
+		t.Fatalf("HEIC MIME=%q, want image/heic", got)
+	}
+	if got := sniffImageMIME([]byte("0000ftypavif")); got != "image/avif" {
+		t.Fatalf("AVIF MIME=%q, want image/avif", got)
+	}
+}
+
+func TestJPEGVariantCandidatesKeepSignedQuery(t *testing.T) {
+	candidates := browserImageVariantCandidates("https://static.fqnovelpic.com/novel-pic/cover.heic?signature=keep")
+	if len(candidates) != 3 {
+		t.Fatalf("candidate count=%d, want 3; got %v", len(candidates), candidates)
+	}
+	for _, candidate := range candidates {
+		u, err := url.Parse(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Query().Get("signature") != "keep" {
+			t.Fatalf("candidate dropped signed query: %q", candidate)
+		}
+	}
+}
+
 
 func TestImageFetchQueueIsBoundedAndCancelable(t *testing.T) {
 	p := &Proxy{
@@ -383,6 +439,44 @@ func TestServeHTTPPromotesPersistentImageAfterRAMIdleEviction(t *testing.T) {
 	p.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != string(persistent) {
 		t.Fatalf("persistent cache response status=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+
+func TestStableImageTokenLoadsPersistentCacheAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	disk, err := newDiskCache(dir, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk.minFree = 0
+	p := New()
+	p.validate = func(*url.URL) error { return nil }
+	p.disk = disk
+	tokenURL := p.Register("https://cdn.example/poster.jpg?signature=one")
+	token := strings.TrimPrefix(tokenURL, "/api/v1/images/")
+	item := p.byToken[token]
+	if item == nil || token != item.sourceKey[:32] {
+		t.Fatalf("token=%q must equal the stable source-key prefix", token)
+	}
+	want := []byte("persistent-after-restart")
+	if err := disk.store(item.sourceKey, "image/jpeg", want); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := newDiskCache(dir, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.minFree = 0
+	restarted := New()
+	restarted.disk = reopened
+	req := httptest.NewRequest(http.MethodGet, tokenURL, nil)
+	req.SetPathValue("token", token)
+	rec := httptest.NewRecorder()
+	restarted.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != string(want) {
+		t.Fatalf("restarted response status=%d body=%q", rec.Code, rec.Body.String())
 	}
 }
 

@@ -282,14 +282,18 @@
     const image = event.target;
     if (!image || image.tagName !== "IMG") return;
     const attempts = Number(image.dataset.retryCount) || 0;
-    if (attempts < 1) {
+    const source = image.dataset.originalSrc || image.getAttribute("src") || image.src || "";
+    if (attempts < 2 && source) {
+      image.dataset.originalSrc = source;
       image.dataset.retryCount = String(attempts + 1);
-      const source = image.dataset.originalSrc || image.src;
       const separator = source.includes("?") ? "&" : "?";
+      // Match the server's Retry-After: 2 response and leave time for a short
+      // CDN/network recovery before spending the second bounded retry.
+      const delay = attempts === 0 ? 1200 : 2800;
       window.setTimeout(() => {
         if (!image.isConnected) return;
-        image.src = source + separator + "_bxg_retry=" + Date.now();
-      }, 350);
+        image.src = source + separator + "_bxg_retry=" + (attempts + 1) + "_" + Date.now();
+      }, delay);
       return;
     }
     const placeholder = document.createElement("div");
@@ -1747,11 +1751,17 @@
               showToast("已交给 " + (reply.device_name || "目标设备") + " 继续播放");
               dialog.close();
             } else {
-              button.disabled = false;
+              content.querySelectorAll(".cast-device").forEach((item) => {
+                item.disabled = false;
+                item.classList.remove("sending");
+              });
               showToast(reply.message || "目标设备没有接受播放任务");
             }
           } catch (error) {
-            button.disabled = false;
+            content.querySelectorAll(".cast-device").forEach((item) => {
+              item.disabled = false;
+              item.classList.remove("sending");
+            });
             showToast(error.message || "设备接力失败");
           }
         });
@@ -1830,7 +1840,8 @@
     });
   }, {passive:true});
   window.addEventListener("resize", maybeAutoLoadMore, {passive:true});
-  $("#series-grid").addEventListener("error", handleGridImageError, true);
+  // Capture load failures for catalogue, hero and detail images, not just grid cards.
+  document.addEventListener("error", handleGridImageError, true);
   $("#series-grid").addEventListener("click", (event) => {
     const card = event.target.closest(".series-card");
     if (card) openDetail(card.dataset.id);

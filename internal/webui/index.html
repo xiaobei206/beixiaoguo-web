@@ -12,8 +12,8 @@
   <link rel="icon" type="image/png" href="/assets/icon-192.png">
   <link rel="apple-touch-icon" href="/assets/icon-192.png">
   <title>贝小果 · 短剧时间</title>
-  <link rel="stylesheet" href="/assets/app.css?v=0.1.51">
-  <script defer src="/assets/app.js?v=0.1.51"></script>
+  <link rel="stylesheet" href="/assets/app.css?v=0.1.52">
+  <script defer src="/assets/app.js?v=0.1.52"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -79,7 +79,7 @@
     </main>
 
     <footer class="footer">
-      <span>贝小果 <b>0.1.51</b></span>
+      <span>贝小果 <b>0.1.52</b></span>
       <span>只在你的家庭网络中提供服务 · 浏览数据保存在当前浏览器</span>
     </footer>
   </div>
@@ -140,8 +140,51 @@
           </label>
         </div>
         <label class="settings-check"><input id="pref-autoplay-next" type="checkbox" checked> 本集结束后自动连播下一集</label>
+        <div class="settings-subsection">
+          <h4>浏览器本机 RAM 与无缝切集（仅当前浏览器）</h4>
+          <div class="settings-fields settings-compact">
+            <label for="pref-transition-mode">切集方案
+              <select id="pref-transition-mode">
+                <option value="default">默认方案（推荐，单播放器）</option>
+                <option value="a">方案 A：单播放器 + 整集预热</option>
+                <option value="b">方案 B：双播放器 + 第一帧接力</option>
+              </select>
+            </label>
+            <label for="pref-ram-budget-mib">本机 RAM 总预算
+              <select id="pref-ram-budget-mib"><option value="128">128 MiB</option><option value="256">256 MiB</option><option value="512">512 MiB</option><option value="768">768 MiB</option><option value="1024">1024 MiB</option></select>
+            </label>
+            <label for="pref-episode-cap-mib">单集 RAM 上限
+              <select id="pref-episode-cap-mib"><option value="16">16 MiB</option><option value="32">32 MiB</option><option value="64">64 MiB</option><option value="128">128 MiB</option></select>
+            </label>
+          </div>
+          <label class="settings-check"><input id="pref-full-episode-preload" type="checkbox" checked> 整集预热：把整集加密媒体全部放进浏览器 RAM</label>
+          <div id="transition-scheme-a-settings" class="settings-subsection-inner">
+            <h5>方案 A · 一个播放器，提前预热下一集</h5>
+            <div class="settings-fields settings-compact">
+              <label for="pref-a-preload-next">提前整集预热后续集数<select id="pref-a-preload-next"><option value="0">0 集</option><option value="1">1 集</option><option value="2" selected>2 集</option><option value="3">3 集</option><option value="4">4 集</option><option value="5">5 集</option><option value="6">6 集</option></select></label>
+              <label for="pref-a-retain-previous">前面集数预热/保留<select id="pref-a-retain-previous"><option value="0">0 集</option><option value="1" selected>1 集</option><option value="2">2 集</option></select></label>
+              <label for="pref-a-buffer-ahead">前向播放缓冲<select id="pref-a-buffer-ahead"><option value="30">30 秒</option><option value="60">60 秒</option><option value="80" selected>80 秒</option><option value="120">120 秒</option></select></label>
+              <label for="pref-a-back-buffer">后向缓冲保留<select id="pref-a-back-buffer"><option value="15">15 秒</option><option value="30">30 秒</option><option value="60" selected>60 秒</option><option value="90">90 秒</option></select></label>
+              <label for="pref-a-startup-gops">开播预备 GOP 数<select id="pref-a-startup-gops"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="6">6</option></select></label>
+            </div>
+          </div>
+          <div id="transition-scheme-b-settings" class="settings-subsection-inner" hidden>
+            <h5>方案 B · 双播放器，后台准备下一集首帧</h5>
+            <div class="settings-fields settings-compact">
+              <label for="pref-b-preload-next">提前整集预热后续集数<select id="pref-b-preload-next"><option value="0">0 集</option><option value="1">1 集</option><option value="2" selected>2 集</option><option value="3">3 集</option><option value="4">4 集</option><option value="5">5 集</option><option value="6">6 集</option></select></label>
+              <label for="pref-b-retain-previous">前面集数预热/保留<select id="pref-b-retain-previous"><option value="0">0 集</option><option value="1" selected>1 集</option><option value="2">2 集</option></select></label>
+              <label for="pref-b-buffer-ahead">前向播放缓冲<select id="pref-b-buffer-ahead"><option value="30">30 秒</option><option value="60" selected>60 秒</option><option value="80">80 秒</option><option value="120">120 秒</option></select></label>
+              <label for="pref-b-back-buffer">后向缓冲保留<select id="pref-b-back-buffer"><option value="15">15 秒</option><option value="30" selected>30 秒</option><option value="60">60 秒</option><option value="90">90 秒</option></select></label>
+              <label for="pref-b-startup-gops">开播预备 GOP 数<select id="pref-b-startup-gops"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="6">6</option></select></label>
+            </div>
+            <p class="settings-hint">方案 B 会额外占用第二条媒体管线和解码资源。若无法提前准备好下一集首帧，会自动回退到方案 A。</p>
+          </div>
+          <p id="browser-cache-status" class="settings-hint">本机剧集 RAM 缓存尚未初始化。</p>
+          <p class="settings-hint">整集缓存只保存上游加密 Range 字节，驻留当前页面 RAM；不写入 N1 闪存、浏览器磁盘缓存或 localStorage。总预算不包括浏览器、MediaSource 和解码器自身的额外内存。整集预热仅对 Route B 浏览器直连有效，代理路线仍按原方式播放。</p>
+        </div>
         <div class="settings-actions">
           <button id="clear-local-view-cache" type="button" class="settings-secondary">清空本机页面缓存</button>
+          <button id="clear-local-episode-cache" type="button" class="settings-secondary">清空本机剧集 RAM</button>
           <button id="clear-local-progress" type="button" class="settings-secondary">清空观看进度（保留收藏）</button>
         </div>
         <p class="settings-hint">本区修改即时保存；播放路线下一集起生效。默认画质和倍速也会随播放器手动选择而更新。</p>

@@ -434,7 +434,7 @@
     if(!image||image.tagName!=="IMG"||image.dataset.bxgRecoveryBusy==="1")return;
     const attempts=Number(image.dataset.retryCount)||0;
     const source=image.dataset.originalSrc||image.getAttribute("src")||image.src||"";
-    recordDebugEvent("image.load-error","warn",{title:image.alt||"",source:debugPath(source),attempts,natural_width:image.naturalWidth||0,natural_height:image.naturalHeight||0,series_id:image.dataset.seriesId||(image.closest(".series-card")&&image.closest(".series-card").dataset.id)||""},"images");
+    recordDebugEvent("image.load-error","warn",{title:image.alt||"",source:debugPath(source),attempts,natural_width:image.naturalWidth||0,natural_height:image.naturalHeight||0,series_id:image.dataset.seriesId||(typeof image.closest==="function"&&image.closest(".series-card")?.dataset.id)||""},"images");
     if (attempts < 2 && source) {
       image.dataset.originalSrc = source;
       image.dataset.retryCount = String(attempts + 1);

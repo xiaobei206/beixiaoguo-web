@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -446,6 +448,84 @@ func TestBrowserDecodableImageDataRejectsMislabeledHEIC(t *testing.T) {
 	body := []byte("0000ftypheic")
 	if isBrowserDecodableImageData(body, "image/jpeg") {
 		t.Fatal("HEIC file signature must not be trusted when MIME incorrectly says image/jpeg")
+	}
+}
+
+func TestDiskCacheClearRemovesOnlyManagedFiles(t *testing.T) {
+	dir := t.TempDir()
+	cache, err := newDiskCache(dir, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.minFree = 0
+	key := strings.Repeat("a", 64)
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
+	if err := cache.store(key, "image/jpeg", jpeg); err != nil {
+		t.Fatal(err)
+	}
+	tempPath := filepath.Join(dir, ".image-leftover.tmp")
+	if err := os.WriteFile(tempPath, []byte("temporary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(dir, "keep-me.txt")
+	if err := os.WriteFile(unrelated, []byte("unrelated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, freed, err := cache.clear()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries != 1 || freed <= 0 {
+		t.Fatalf("clear result entries=%d bytes=%d, want one nonempty managed cache entry", entries, freed)
+	}
+	if bytes, count := cache.stats(); bytes != 0 || count != 0 {
+		t.Fatalf("stats after clear = (%d, %d), want (0, 0)", bytes, count)
+	}
+	if _, err := os.Stat(tempPath); !os.IsNotExist(err) {
+		t.Fatalf("managed temp file still exists or stat error is unexpected: %v", err)
+	}
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Fatalf("unrelated file was removed: %v", err)
+	}
+}
+
+func TestClearAllInvalidatesLateFetchCacheWrites(t *testing.T) {
+	p := New()
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
+	item := &entry{token: "clear-test", sourceKey: strings.Repeat("b", 64), sourceURL: "https://cdn.example/cover.jpg"}
+	p.mu.Lock()
+	p.byToken[item.token] = item
+	generation := p.cacheGeneration
+	p.mu.Unlock()
+	p.cacheRAM(item, jpeg, "image/jpeg")
+	cleared, err := p.ClearAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.RAMEntries != 1 || cleared.RAMBytes != int64(len(jpeg)) {
+		t.Fatalf("clear result = %+v", cleared)
+	}
+	if _, _, _, err := p.cacheFetched(item, jpeg, "image/jpeg", generation); err != nil {
+		t.Fatal(err)
+	}
+	stats := p.Stats()
+	if stats.RAMEntries != 0 || stats.RAMBytes != 0 {
+		t.Fatalf("late fetch repopulated RAM after clear: %+v", stats)
+	}
+}
+
+func TestOfficialJPEGVariantSupportsP9Mirror(t *testing.T) {
+	raw := "https://p9-reading-sign.fqnovelpic.com/novel-pic/2026/cover~tplv-w640.heic?signature=redacted"
+	got, ok := officialJPEGVariantForHost(raw, "p9-novel.byteimg.com", true)
+	if !ok {
+		t.Fatal("expected p9 official mirror candidate")
+	}
+	u, err := url.Parse(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Host != "p9-novel.byteimg.com" || u.RawQuery != "" {
+		t.Fatalf("unexpected p9 rendition URL: %q", got)
 	}
 }
 

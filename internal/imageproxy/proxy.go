@@ -913,13 +913,17 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 		if converter == nil {
 			converter = convertHEICToJPEG
 		}
-		if jpegBytes, convertErr := converter(ctx, body); convertErr == nil &&
-			hasJPEGSignature(jpegBytes) && isBrowserDecodableImageData(jpegBytes, "image/jpeg") {
+		jpegBytes, convertErr := converter(ctx, body)
+		if convertErr == nil && hasJPEGSignature(jpegBytes) && isBrowserDecodableImageData(jpegBytes, "image/jpeg") {
 			p.logger.Printf("image proxy transcoded HEIC to JPEG source_host=%q bytes=%d->%d",
 				sourceURL.Hostname(), len(body), len(jpegBytes))
 			return p.cacheFetched(item, jpegBytes, "image/jpeg", generation)
 		}
-		return nil, "", "", fmt.Errorf("cover image format is not browser-compatible (%s, path=%s) and no compatible rendition was available",
+		if convertErr != nil {
+			return nil, "", "", fmt.Errorf("cover image format is not browser-compatible (%s, path=%s); HEIC conversion failed: %w",
+				contentType, summarizePathHint(raw), convertErr)
+		}
+		return nil, "", "", fmt.Errorf("cover image format is not browser-compatible (%s, path=%s) and converter did not produce a valid JPEG",
 			contentType, summarizePathHint(raw))
 	}
 

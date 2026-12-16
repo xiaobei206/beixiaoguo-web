@@ -453,7 +453,7 @@
     placeholder.setAttribute("aria-label", "封面加载失败");
     image.dataset.bxgRecoveryBusy = "1";
     image.replaceWith(placeholder);
-    void probeFailedImage(source, image.alt, attempts);
+    if (debugState.enabled) void probeFailedImage(source, image.alt, attempts);
     void recoverImageFromSeries(image, source, placeholder);
   }
 

@@ -768,13 +768,27 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
     withRouteBLayoutLease(state, () => state.api.buildGopSegments(state.layoutId, index, state.leaseId)),
     signal, state
   ), "buildGopSegments");
+  // Go/WASM uses one shared layout/lease. Serialize every GOP transform so a
+  // stale prefetch finishing during a seek cannot overlap a newly requested GOP.
+  let gopBuildQueue = Promise.resolve();
+  const queueGopBuild = (index, expectedGeneration) => {
+    const pending = gopBuildQueue.catch(() => {}).then(() => {
+      if (signal && signal.aborted) throw routeBAbortError();
+      if (!active || stopped || expectedGeneration !== generation) {
+        throw routeBError("continuous-gop-build-stale", "Route B GOP build was superseded by a seek or stop");
+      }
+      return buildGopRaw(index);
+    });
+    gopBuildQueue = pending.then(() => undefined, () => undefined);
+    return pending;
+  };
   const prefetchNextGop = (index, expectedGeneration) => {
     if (!active || stopped || fatal || (signal && signal.aborted) ||
         expectedGeneration !== generation || index >= gops.length) return;
     if (prefetchedGop && prefetchedGop.index === index && prefetchedGop.generation === expectedGeneration) return;
-    // Only one speculative GOP is retained. The next build is kicked off after
-    // the current WASM build has completed and runs while MSE appends its buffers.
-    const promise = Promise.resolve().then(() => buildGopRaw(index));
+    // Only one speculative GOP is retained; its build is queued behind the
+    // current WASM operation and overlaps only with native MSE appending.
+    const promise = queueGopBuild(index, expectedGeneration);
     promise.catch(() => {}); // A later consumer observes the same rejection.
     prefetchedGop = {index, generation:expectedGeneration, promise};
     emit("playback.cenc.route-b.continuous.gop-prefetch-start", "debug", {gopIndex:index, generation:expectedGeneration});
@@ -785,7 +799,7 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
       prefetchedGop = null;
       return await awaitRouteBOperation(pending, signal, state);
     }
-    return buildGopRaw(index);
+    return await awaitRouteBOperation(queueGopBuild(index, expectedGeneration), signal, state);
   };
 
   const appendGop = async (index, expectedGeneration) => {

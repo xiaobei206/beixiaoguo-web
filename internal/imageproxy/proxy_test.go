@@ -3,8 +3,11 @@ package imageproxy
 import (
 	"bytes"
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gen2brain/h265/heic"
 )
 
 func TestRewriteJSONReplacesCoverURLsWithStableSameOriginURLs(t *testing.T) {
@@ -274,6 +279,99 @@ func TestServeHTTPUsesOfficialJPEGVariant(t *testing.T) {
 	}
 	if len(requested) != 1 || requested[0] != wantURL {
 		t.Fatalf("requested URLs=%v, want [%q]", requested, wantURL)
+	}
+}
+
+func TestServeHTTPTranscodesRealHEICWithBuiltinDecoder(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 241, G: 106, B: 138, A: 255})
+		}
+	}
+	var encoded bytes.Buffer
+	if err := heic.Encode(&encoded, img, heic.EncodeOptions{Quality: 70}); err != nil {
+		t.Fatalf("encode HEIC fixture: %v", err)
+	}
+	realHEIC := append([]byte(nil), encoded.Bytes()...)
+	if cfg, err := heic.DecodeConfig(bytes.NewReader(realHEIC)); err != nil || cfg.Width != 32 || cfg.Height != 32 {
+		t.Fatalf("invalid HEIC fixture config=%+v err=%v", cfg, err)
+	}
+
+	source := "https://p3-reading-sign.fqnovelpic.com/novel-pic/private.heic?x-signature=redacted"
+	p := New()
+	tokenURL := p.Register(source)
+	token := strings.TrimPrefix(tokenURL, "/api/v1/images/")
+	p.validate = func(*url.URL) error { return nil }
+	p.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "p3-reading-sign.fqnovelpic.com" {
+			return imageResponse(req, http.StatusOK, "image/heic", realHEIC), nil
+		}
+		return imageResponse(req, http.StatusForbidden, "text/plain", []byte("rendition unavailable")), nil
+	})}
+
+	req := httptest.NewRequest(http.MethodGet, tokenURL, nil)
+	req.SetPathValue("token", token)
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q; built-in decoder should return JPEG", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "image/jpeg" {
+		t.Fatalf("Content-Type=%q, want image/jpeg", got)
+	}
+	if !hasJPEGSignature(rec.Body.Bytes()) {
+		t.Fatal("body does not have a JPEG signature")
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(rec.Body.Bytes())); err != nil {
+		t.Fatalf("returned JPEG cannot be decoded: %v", err)
+	}
+	stats := p.Stats()
+	if !stats.HEICConverter.Available || stats.HEICConverter.Tool != "builtin-go-h265" {
+		t.Fatalf("built-in HEIC decoder was not reported as ready: %+v", stats.HEICConverter)
+	}
+}
+
+func TestUnsupportedHEICFailureIsCachedAndClearedWithRAM(t *testing.T) {
+	source := "https://p3-reading-sign.fqnovelpic.com/novel-pic/cover~tplv-640.image?signature=one"
+	p := New()
+	p.validate = func(*url.URL) error { return nil }
+	p.heicConverter = func(context.Context, []byte) ([]byte, error) {
+		return nil, errors.New("conversion intentionally disabled")
+	}
+	tokenURL := p.Register(source)
+	token := strings.TrimPrefix(tokenURL, "/api/v1/images/")
+	item := p.byToken[token]
+	calls := 0
+	p.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.Host == "p3-reading-sign.fqnovelpic.com" {
+			return imageResponse(req, http.StatusOK, "image/heic", []byte("0000ftypheic")), nil
+		}
+		return imageResponse(req, http.StatusForbidden, "text/plain", []byte("rendition unavailable")), nil
+	})}
+
+	_, _, _, firstErr := p.fetch(context.Background(), item, source)
+	if firstErr == nil || !strings.Contains(firstErr.Error(), "browser-compatible") {
+		t.Fatalf("first fetch error=%v, want unsupported HEIC failure", firstErr)
+	}
+	callsAfterFirst := calls
+	if callsAfterFirst == 0 {
+		t.Fatal("test did not reach the upstream")
+	}
+
+	_, _, _, secondErr := p.fetch(context.Background(), item, source)
+	if secondErr == nil || secondErr.Error() != firstErr.Error() {
+		t.Fatalf("second fetch error=%v, want same cached failure %v", secondErr, firstErr)
+	}
+	if calls != callsAfterFirst {
+		t.Fatalf("negative cache did not suppress repeated CDN requests: calls %d -> %d", callsAfterFirst, calls)
+	}
+
+	p.ClearRAM()
+	_, _, _, thirdErr := p.fetch(context.Background(), item, source)
+	if thirdErr == nil || calls <= callsAfterFirst {
+		t.Fatalf("ClearRAM should invalidate negative cache and retry: error=%v calls=%d first_calls=%d", thirdErr, calls, callsAfterFirst)
 	}
 }
 

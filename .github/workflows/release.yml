@@ -50,6 +50,7 @@ jobs:
         run: |
           node --check internal/webui/assets/app.js
           node --input-type=module --check < internal/webui/assets/route-b.js
+          node --input-type=module --check < internal/webui/assets/episode-cache.js
           node --input-type=module --check < internal/webui/assets/cenc-probe.js
           node --input-type=module --check < internal/webui/assets/wasm-runtime-lifecycle.js
       - name: Smoke-test browser startup and settings

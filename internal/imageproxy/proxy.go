@@ -52,6 +52,10 @@ type Proxy struct {
 	ramIdle        time.Duration
 	lastRAMPrune   time.Time
 	lastEntryPrune time.Time
+
+	diagMu       sync.Mutex
+	debugEnabled bool
+	diagnostics  []ImageDiagnostic
 }
 
 type entry struct {
@@ -126,6 +130,75 @@ func New(loggers ...*log.Logger) *Proxy {
 		},
 	}
 	return p
+}
+
+type ImageDiagnostic struct {
+	At          time.Time `json:"at"`
+	Method      string    `json:"method"`
+	Path        string    `json:"path"`
+	Status      int       `json:"status"`
+	Stage       string    `json:"stage"`
+	SourceHost  string    `json:"source_host,omitempty"`
+	ContentType string    `json:"content_type,omitempty"`
+	Bytes       int       `json:"bytes"`
+	DurationMS  int64     `json:"duration_ms"`
+	Error       string    `json:"error,omitempty"`
+}
+
+const imageDiagnosticCapacity = 300
+
+type imageDiagnosticResponseWriter struct {
+	http.ResponseWriter
+	status int
+	bytes int
+	wrote bool
+}
+
+func (w *imageDiagnosticResponseWriter) WriteHeader(status int) {
+	if w.wrote { return }
+	w.status = status
+	w.wrote = true
+	w.ResponseWriter.WriteHeader(status)
+}
+func (w *imageDiagnosticResponseWriter) Write(data []byte) (int, error) {
+	if !w.wrote { w.WriteHeader(http.StatusOK) }
+	n, err := w.ResponseWriter.Write(data)
+	w.bytes += n
+	return n, err
+}
+func (p *Proxy) SetDebugEnabled(enabled bool) {
+	p.diagMu.Lock()
+	p.debugEnabled = enabled
+	if !enabled { p.diagnostics = nil }
+	p.diagMu.Unlock()
+}
+func (p *Proxy) recordDiagnostic(item ImageDiagnostic) {
+	p.diagMu.Lock()
+	defer p.diagMu.Unlock()
+	if !p.debugEnabled { return }
+	if item.At.IsZero() { item.At = time.Now() }
+	if len(p.diagnostics) >= imageDiagnosticCapacity {
+		copy(p.diagnostics, p.diagnostics[1:])
+		p.diagnostics[len(p.diagnostics)-1] = item
+		return
+	}
+	p.diagnostics = append(p.diagnostics, item)
+}
+func (p *Proxy) RecentDiagnostics(limit int) []ImageDiagnostic {
+	p.diagMu.Lock()
+	defer p.diagMu.Unlock()
+	if limit <= 0 || limit > len(p.diagnostics) { limit = len(p.diagnostics) }
+	start := len(p.diagnostics) - limit
+	out := append([]ImageDiagnostic(nil), p.diagnostics[start:]...)
+	for left, right := 0, len(out)-1; left < right; left, right = left+1, right-1 {
+		out[left], out[right] = out[right], out[left]
+	}
+	return out
+}
+func (p *Proxy) ClearDiagnostics() {
+	p.diagMu.Lock()
+	p.diagnostics = nil
+	p.diagMu.Unlock()
 }
 
 func (p *Proxy) Register(raw string) string {
@@ -219,7 +292,85 @@ func isImageField(key string) bool {
 	}
 }
 
-func (p *Proxy) ServeHTTP(w http.ResponseWriter,r *http.Request) {
+func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	capture := &imageDiagnosticResponseWriter{ResponseWriter:w, status:http.StatusOK}
+	w = capture
+	stage, sourceHost, errorCode := "token-lookup", "", ""
+	defer func() {
+		p.recordDiagnostic(ImageDiagnostic{
+			At: time.Now(), Method:r.Method, Path:"/api/v1/images/:token",
+			Status:capture.status, Stage:stage, SourceHost:sourceHost,
+			ContentType:capture.Header().Get("Content-Type"), Bytes:capture.bytes,
+			DurationMS:time.Since(started).Milliseconds(), Error:errorCode,
+		})
+	}()
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		stage, errorCode = "method-rejected", "METHOD_NOT_ALLOWED"
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	token := r.PathValue("token")
+	p.mu.Lock()
+	p.pruneRAMLocked(time.Now(), false)
+	item := p.byToken[token]
+	if item != nil && time.Now().After(item.expiresAt) {
+		p.removeLocked(token)
+		item = nil
+	}
+	if item == nil {
+		p.mu.Unlock()
+		stage = "disk-token-recovery"
+		if p.disk != nil {
+			if cached, contentType, ok := p.disk.loadByPrefix(token); ok {
+				writeImageResponse(w, r, cached, contentType, "")
+				return
+			}
+		}
+		stage, errorCode = "token-not-found", "TOKEN_NOT_FOUND"
+		w.Header().Set("X-BXG-Image-Error", errorCode)
+		http.NotFound(w, r)
+		return
+	}
+	item.lastUsed = time.Now()
+	body, contentType, etag := item.body, item.contentType, item.etag
+	fresh := len(body) > 0
+	source := item.sourceURL
+	if parsed, err := url.Parse(source); err == nil { sourceHost = parsed.Hostname() }
+	p.mu.Unlock()
+	if fresh {
+		stage = "ram-hit"
+	} else {
+		stage = "cache-miss"
+		staleBody, staleType, staleETag := body, contentType, etag
+		fetchedBody, fetchedType, fetchedETag, err := p.fetch(r.Context(), item, source)
+		if err != nil {
+			if len(staleBody) > 0 {
+				stage = "stale-cache"
+				body, contentType, etag = staleBody, staleType, staleETag
+			} else {
+				status := http.StatusBadGateway
+				if errors.Is(err, errImageQueueFull) {
+					status = http.StatusServiceUnavailable
+					errorCode = "QUEUE_FULL"
+					w.Header().Set("Retry-After", "2")
+				} else if strings.Contains(strings.ToLower(err.Error()), "browser-compatible") {
+					errorCode = "UNSUPPORTED_FORMAT"
+				} else { errorCode = "UPSTREAM_ERROR" }
+				stage = "fetch-failed"
+				w.Header().Set("X-BXG-Image-Error", errorCode)
+				p.logger.Printf("image proxy failed source_host=%q error_code=%q error_type=%T", sourceHost, errorCode, err)
+				http.Error(w, "cover image temporarily unavailable", status)
+				return
+			}
+		} else {
+			stage = "fetch-success"
+			body, contentType, etag = fetchedBody, fetchedType, fetchedETag
+		}
+	}
+	writeImageResponse(w, r, body, contentType, etag)
+}
 	if r.Method!=http.MethodGet && r.Method!=http.MethodHead {
 		w.Header().Set("Allow","GET, HEAD")
 		http.Error(w,"method not allowed",http.StatusMethodNotAllowed)

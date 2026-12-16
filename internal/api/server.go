@@ -60,6 +60,9 @@ type Server struct {
 	preheatTrigger chan struct{}
 	preheatRateMu  sync.Mutex
 	preheatLastCall time.Time
+
+	diagMu     sync.Mutex
+	diagEvents []ServerDiagnosticEvent
 }
 
 type contextKey uint8
@@ -103,6 +106,8 @@ func newHandler(client *sdk.Client, version string, logger *log.Logger, startPre
 	mux.HandleFunc("POST /api/v1/preheat/run", s.preheatRun)
 	mux.HandleFunc("POST /api/v1/identity/reset", s.resetAnonymousIdentity)
 	mux.HandleFunc("POST /api/v1/playback/activity", s.playbackActivity)
+	mux.HandleFunc("GET /api/v1/debug/report", s.debugReport)
+	mux.HandleFunc("POST /api/v1/debug/clear", s.clearDebug)
 	mux.HandleFunc("GET /api/v1/discover", s.discover)
 	mux.HandleFunc("GET /api/v1/search", s.search)
 	mux.HandleFunc("GET /api/v1/suggest", s.suggest)
@@ -173,7 +178,14 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		}
 
 		started := time.Now()
+		var capture *diagnosticResponseWriter
+		streaming := strings.HasPrefix(r.URL.Path, "/api/v1/media/") || strings.HasPrefix(r.URL.Path, "/api/v1/images/")
+		if s.settings != nil && s.settings.Get().DebugEnabled && !streaming {
+			capture = &diagnosticResponseWriter{ResponseWriter: w, status: http.StatusOK}
+			w = capture
+		}
 		next.ServeHTTP(w, r)
+		if capture != nil { s.recordHTTPDebug(r, id, started, capture) }
 		path := r.URL.Path
 		switch {
 		case strings.HasPrefix(path, "/api/v1/media/"):
@@ -244,6 +256,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		"name": "贝小果",
 		"version": s.version,
 		"runtime": "go",
+		"debug_enabled": s.settings.Get().DebugEnabled,
 		"cache": map[string]any{
 			"api_entries": apiEntries,
 			"api_bytes": apiBytes,
@@ -448,10 +461,22 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	s.run(w, r, "play", func(ctx context.Context) (any, error) {
-		if transport == "route-b" {
-			return s.media.PrepareRouteB(ctx, episodeID, quality)
+		var result any
+		var err error
+		if transport == "route-b" { result, err = s.media.PrepareRouteB(ctx, episodeID, quality) } else { result, err = s.media.Prepare(ctx, episodeID, quality) }
+		if err != nil {
+			s.recordDebugEvent("playback", "play.prepare.failed", "error", map[string]any{"episode_id": episodeID, "quality_requested": quality, "transport": transport, "error_type": fmt.Sprintf("%T", err)})
+			return nil, err
 		}
-		return s.media.Prepare(ctx, episodeID, quality)
+		detail := map[string]any{"episode_id": episodeID, "quality_requested": quality, "transport": transport, "resolved": true}
+		if info, ok := result.(map[string]any); ok {
+			if protected, ok := info["protected"].(bool); ok { detail["protected"] = protected }
+			if qualityValue, ok := info["quality"].(string); ok { detail["quality_selected"] = qualityValue }
+			if _, ok := info["src"]; ok { detail["source_url"] = "[redacted]" }
+			if sources, ok := info["backup_sources"].([]any); ok { detail["backup_source_count"] = len(sources) }
+		}
+		s.recordDebugEvent("playback", "play.prepare.ok", "info", detail)
+		return result, nil
 	})
 }
 

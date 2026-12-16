@@ -525,5 +525,6 @@ func settingsResponse(s *Server) map[string]any {
 		"settings": s.settings.Get(),
 		"preheat":  s.preheatSnapshot(),
 		"cache":    stats,
-	}
+		"debug": map[string]any{"enabled": s.settings.Get().DebugEnabled, "server_events": len(s.recentDebugEvents(serverDiagnosticCapacity))},
+}
 }

@@ -22,6 +22,7 @@ type RuntimeSettings struct {
 	ImageDiskRetentionDays int  "json:\"image_disk_retention_days\""
 	APIRAMMiB              int  "json:\"api_ram_mib\""
 	APIMaxEntries          int  "json:\"api_max_entries\""
+	DebugEnabled           bool "json:\"debug_enabled\""
 }
 
 type settingsStore struct {
@@ -37,7 +38,7 @@ func defaultRuntimeSettings() RuntimeSettings {
 		PreheatItems: 100, IdleSeconds: 180,
 		ImageRAMMiB: 224, ImageDiskGiB: 4,
 		ImageRAMIdleHours: 168, ImageDiskRetentionDays: 90,
-		APIRAMMiB: 64, APIMaxEntries: 4096,
+		APIRAMMiB: 64, APIMaxEntries: 4096, DebugEnabled: false,
 	}
 }
 
@@ -145,7 +146,8 @@ func (s *Server) applySettings() {
 			int64(cfg.ImageDiskGiB)<<30,
 			time.Duration(cfg.ImageDiskRetentionDays)*24*time.Hour,
 		)
-	}
+		s.images.SetDebugEnabled(cfg.DebugEnabled)
+}
 	maxBytes := cfg.APIRAMMiB << 20
 	maxEntries := cfg.APIMaxEntries
 	s.cacheMu.Lock()

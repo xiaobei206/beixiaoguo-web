@@ -1823,7 +1823,7 @@
                 '<div id="player-stage" class="player-stage">' +
                   '<video id="web-player" controls playsinline webkit-playsinline disableRemotePlayback x-webkit-airplay="deny" preload="metadata"' +
                   (cover ? ' poster="' + escapeHTML(cover) + '"' : '') + '></video>' +
-                  '<video id="web-player-warm" class="player-warm-video" playsinline webkit-playsinline muted preload="none" aria-hidden="true" tabindex="-1"></video>' +
+                  '<video id="web-player-warm" class="player-warm-video" controls playsinline webkit-playsinline disableRemotePlayback muted preload="none" aria-hidden="true" tabindex="-1"></video>' +
                   '<button id="player-idle-overlay" class="player-idle-overlay" type="button"' + (episodes.length ? "" : " disabled") + '>选择集数，立即开始播放</button>' +
                 '</div>' +
                 '<div class="player-nav"><button id="player-prev" type="button">上一集</button><button id="player-next" type="button">下一集</button></div>' +
@@ -1936,6 +1936,7 @@
       video.addEventListener("seeked", () => { if (video.id === "web-player") updateMediaSessionPositionState(); });
       video.addEventListener("ended",()=>handlePlaybackVideoEnded(video));
       video.addEventListener("error", () => {
+        if (video.id !== "web-player") return;
         endTemporaryBoost();
         setPlaybackActivity(false);
         setMediaSessionPlaybackState("paused");

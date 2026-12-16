@@ -311,11 +311,12 @@ func TestServeHTTPDoesNotReturnUndecodableHEIC(t *testing.T) {
 	if got := rec.Header().Get("X-BXG-Image-Error"); got != "UNSUPPORTED_FORMAT" {
 		t.Fatalf("X-BXG-Image-Error=%q, want UNSUPPORTED_FORMAT", got)
 	}
-	if len(requested) != 6 ||
+	if len(requested) != 7 ||
 		!strings.Contains(requested[0], "p3-novel.byteimg.com") ||
 		!strings.Contains(requested[4], "p3-fqnovelpic.byteimg.com") ||
-		!strings.Contains(requested[5], "p6-novel.byteimg.com") {
-		t.Fatalf("expected official rendition, alternates, original fallback, then secondary rescue host; got %v", requested)
+		!strings.Contains(requested[5], "p6-novel.byteimg.com") ||
+		!strings.Contains(requested[6], "p9-novel.byteimg.com") {
+		t.Fatalf("expected official rendition, alternate suffixes, original fallback, then p6/p9 rescue hosts; got %v", requested)
 	}
 	if rec.Body.String() == string(originalBytes) {
 		t.Fatal("raw HEIC bytes must not be reported as a successful browser image")

@@ -12,6 +12,19 @@ import (
 	"github.com/beilunyang/openhongguo/sdk/model"
 )
 
+func TestClearAPICacheEmptiesEntriesAndReturnsFreedSize(t *testing.T) {
+	s := &Server{apiCache: make(map[string]cacheEntry)}
+	s.storeCached("one", []byte("first"), time.Minute)
+	s.storeCached("two", []byte("second"), time.Minute)
+	entries, freed := s.clearAPICache()
+	if entries != 2 || freed != len("first")+len("second") {
+		t.Fatalf("clear result entries=%d bytes=%d", entries, freed)
+	}
+	if len(s.apiCache) != 0 || s.cacheBytes != 0 {
+		t.Fatalf("API cache not empty after clear: entries=%d bytes=%d", len(s.apiCache), s.cacheBytes)
+	}
+}
+
 func TestAPICacheStoresExpiresAndEvicts(t *testing.T) {
 	s:=&Server{apiCache:make(map[string]cacheEntry)}
 	s.storeCached("one",[]byte("first"),time.Minute)

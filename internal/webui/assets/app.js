@@ -1447,8 +1447,82 @@
     }
   }
 
-  async function openDetail(id) {
+  let watchHistoryEntry = false;
+  let closingFromPopstate = false;
+  let browseScrollY = 0;
+
+  function parseWatchRoute() {
+    const match=String(window.location.hash||"").match(/^#\/series\/([^/?#]+)(?:\?ep=(\d+))?/);
+    if(!match)return null;
+    try{return {id:decodeURIComponent(match[1]),episode:Number(match[2])||0};}
+    catch(_){return {id:match[1],episode:Number(match[2])||0};}
+  }
+
+  function setWatchRoute(id,episode,replace) {
+    if(!window.history||!window.history.pushState)return;
+    const hash="#/series/"+encodeURIComponent(id)+(Number(episode)>0?"?ep="+Number(episode):"");
+    const inWatch=String(window.location.hash||"").startsWith("#/series/");
+    const prior=window.history.state&&typeof window.history.state==="object"?window.history.state:{};
+    if(replace||inWatch) {
+      window.history.replaceState(Object.assign({},prior,{bxgWatch:true,seriesId:String(id),episode:Number(episode)||0}),"",hash);
+    } else {
+      browseScrollY=window.scrollY||0;
+      window.history.pushState({bxgWatch:true,seriesId:String(id),episode:Number(episode)||0},"",hash);
+      watchHistoryEntry=true;
+    }
+  }
+
+  function saveLastEpisode(id,number) {
+    try{localStorage.setItem("beixiaoguo.last-episode:"+id,String(Number(number)||1));}catch(_){}
+  }
+  function getLastEpisode(id) {
+    try{return Number(localStorage.getItem("beixiaoguo.last-episode:"+id))||0;}catch(_){return 0;}
+  }
+  function getSavedProgress(id,episodeID) {
+    try{return Math.max(0,Number(localStorage.getItem("beixiaoguo.progress:"+id+":"+episodeID))||0);}catch(_){return 0;}
+  }
+  let lastProgressSavedAt=0;
+  function saveCurrentProgress() {
+    const video=$("#web-player"),p=state.playback;
+    if(!video||video.paused||p.index<0||!p.seriesId||!Number.isFinite(video.currentTime))return;
+    const now=Date.now();if(now-lastProgressSavedAt<8000)return;lastProgressSavedAt=now;
+    const ep=p.episodes[p.index];if(!ep||!ep.id)return;
+    try {
+      localStorage.setItem("beixiaoguo.progress:"+p.seriesId+":"+ep.id,String(Math.floor(video.currentTime)));
+      saveLastEpisode(p.seriesId,ep.number||p.index+1);
+    } catch(_){}
+  }
+
+  function renderEpisodeRanges(episodes,activeIndex) {
+    const tabs=$("#episode-range-tabs"),grid=$("#detail-content .episode-grid");
+    if(!grid)return;
+    const pageSize=30,pageCount=Math.max(1,Math.ceil((episodes||[]).length/pageSize));
+    const selectedPage=Math.max(0,Math.min(pageCount-1,Math.floor(Math.max(0,activeIndex)/pageSize)));
+    const paint=(page)=>{
+      const start=page*pageSize,chunk=(episodes||[]).slice(start,start+pageSize);
+      grid.innerHTML=chunk.map((ep,offset)=>{
+        const index=start+offset,number=ep.number||index+1;
+        return '<button class="episode-chip'+(index===state.playback.index?' playing':'')+'" type="button" data-episode-id="'+escapeHTML(ep.id)+'" data-episode-number="'+escapeHTML(number)+'"'+(ep.playable===false?' disabled title="当前分集不可播放"':'')+'>第 '+escapeHTML(number)+' 集</button>';
+      }).join("");
+      if(tabs)tabs.querySelectorAll("button").forEach((button,index)=>button.classList.toggle("active",index===page));
+      const count=$("#watch-ep-count");if(count)count.textContent=(episodes||[]).length+" 集";
+      const scroller=$("#episode-scroll");if(scroller)scroller.scrollTop=0;
+    };
+    if(tabs){
+      tabs.hidden=pageCount<=1;
+      tabs.innerHTML=pageCount<=1?"":Array.from({length:pageCount},(_,page)=>{
+        const first=page*pageSize+1,last=Math.min((episodes||[]).length,(page+1)*pageSize);
+        return '<button type="button" class="debug-tab'+(page===selectedPage?' active':'')+'" data-episode-page="'+page+'">'+first+"–"+last+"</button>";
+      }).join("");
+      tabs.onclick=(event)=>{const button=event.target.closest("[data-episode-page]");if(button)paint(Number(button.dataset.episodePage)||0);};
+    }
+    paint(selectedPage);
+  }
+
+  async function openDetail(id, requestedEpisode, fromRoute) {
     if (!id) return;
+    requestedEpisode=Number(requestedEpisode)||0;
+    if(!fromRoute)setWatchRoute(id,requestedEpisode,false);
     const detailRequestID = ++state.detailRequestId;
     stopPlayback();
     const dialog = $("#detail-dialog");
@@ -1580,7 +1654,7 @@
         syncPlaybackStatus();
         updateMediaSessionPositionState();
       });
-      video.addEventListener("timeupdate", updateMediaSessionPositionState);
+      video.addEventListener("timeupdate", () => { updateMediaSessionPositionState(); saveCurrentProgress(); });
       video.addEventListener("durationchange", updateMediaSessionPositionState);
       video.addEventListener("seeked", updateMediaSessionPositionState);
       video.addEventListener("ended", () => {
@@ -1678,7 +1752,7 @@
       if (detailRequestID !== state.detailRequestId) return;
       body.innerHTML = '<div class="empty-state">' + escapeHTML(error.message || "详情载入失败") +
         '<div class="detail-retry-wrap"><button id="detail-retry" class="load-more" type="button">重试加载</button></div></div>';
-      $("#detail-retry").addEventListener("click", () => openDetail(id));
+      $("#detail-retry").addEventListener("click", () => openDetail(id, requestedEpisode, true));
     }
   }
 
@@ -1699,11 +1773,14 @@
     playEpisodeAt(index);
   }
 
-  function playEpisodeAt(index) {
-    const episode = state.playback.episodes[index];
-    if (!episode || episode.playable === false) return;
-    state.playback.index = index;
-    startPlayback(index, state.playback.quality, 0);
+  function playEpisodeAt(index, resumeAt) {
+    const episode=state.playback.episodes[index];
+    if(!episode||episode.playable===false)return;
+    state.playback.index=index;
+    saveLastEpisode(state.playback.seriesId,episode.number||index+1);
+    if(String(window.location.hash||"").startsWith("#/series/")) setWatchRoute(state.playback.seriesId,episode.number||index+1,true);
+    renderEpisodeRanges(state.playback.episodes,index);
+    startPlayback(index,state.playback.quality,Math.max(0,Number(resumeAt)||0));
   }
 
   async function startPlayback(index, quality, resumeAt) {
@@ -2029,6 +2106,32 @@
     setPlayerWebFullscreen(false);
     $("#detail-dialog").classList.remove("watch-mode");
     document.body.classList.remove("in-watch-view");
+    if(closingFromPopstate) {
+      closingFromPopstate=false;
+      watchHistoryEntry=false;
+    } else if(watchHistoryEntry&&window.history&&window.history.state&&window.history.state.bxgWatch) {
+      watchHistoryEntry=false;
+      window.history.back();
+    } else if(String(window.location.hash||"").startsWith("#/series/")&&window.history&&window.history.replaceState) {
+      window.history.replaceState({},"",(window.location.pathname||"/")+(window.location.search||""));
+      watchHistoryEntry=false;
+    }
+    window.requestAnimationFrame(()=>window.scrollTo({top:browseScrollY||0,behavior:"auto"}));
+  });
+  window.addEventListener("popstate",()=>{
+    const route=parseWatchRoute();
+    if(route) {
+      watchHistoryEntry=false;
+      if(!$("#detail-dialog").open||state.playback.seriesId!==route.id) void openDetail(route.id,route.episode,true);
+      else if(route.episode>0) {
+        const index=state.playback.episodes.findIndex((ep,i)=>Number(ep.number)===route.episode||(!ep.number&&i+1===route.episode));
+        if(index>=0&&index!==state.playback.index) playEpisodeAt(index);
+      }
+    } else if($("#detail-dialog").open) {
+      watchHistoryEntry=false;
+      closingFromPopstate=true;
+      $("#detail-dialog").close();
+    }
   });
   $("#detail-dialog").addEventListener("cancel", (event) => {
     const dialog = $("#detail-dialog");
@@ -2128,5 +2231,11 @@
   window.addEventListener("pagehide", () => { setPlaybackActivity(false); stopRouteBPlayback().catch(() => {}); });
 
   fetch("/api/v1/settings",{cache:"no-store",headers:{"Accept":"application/json"}}).then(r=>r.ok?r.json():null).then(d=>{if(d&&d.settings)applyDebugMode(d.settings.debug_enabled);}).catch(()=>{});
-  loadView("discover", false);
+  const startupRoute=parseWatchRoute();
+  if(startupRoute) {
+    watchHistoryEntry=false;
+    browseScrollY=window.scrollY||0;
+    loadView("discover",false);
+    void openDetail(startupRoute.id,startupRoute.episode,true);
+  } else loadView("discover", false);
 })();

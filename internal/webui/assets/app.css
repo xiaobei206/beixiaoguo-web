@@ -612,3 +612,13 @@ body.in-watch-view .app-shell { display:none; }
  #detail-dialog.watch-mode .watch-stage-col #web-player { max-height:30dvh; }
  #detail-dialog.watch-mode .watch-sidebar .episode-grid { grid-template-columns:repeat(5,minmax(0,1fr)); }
 }
+
+
+/* Browser-local episode cache and transition scheme controls. */
+.settings-subsection{margin-top:12px;padding:13px;border:1px solid rgba(241,106,138,.18);border-radius:12px;background:rgba(241,106,138,.035);}
+.settings-subsection h4{margin:0 0 10px;color:#f3dce3;font-size:13px;}
+.settings-subsection-inner{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);}
+.settings-subsection-inner h5{margin:0 0 9px;font-size:12px;color:#e6c2ce;}
+.settings-fields.settings-compact label:has(select){grid-column:auto;}
+.player-warm-video{position:absolute!important;left:-10000px!important;top:0!important;width:2px!important;height:2px!important;opacity:0!important;pointer-events:none!important;border:0!important;}
+.player-stage{position:relative;}

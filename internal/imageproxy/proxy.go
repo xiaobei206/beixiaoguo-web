@@ -3,7 +3,7 @@ package imageproxy
 import (
 	"bytes"
 	"context"
-		"crypto/sha256"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"

@@ -1611,7 +1611,7 @@
         }
         video.crossOrigin = "anonymous";
         status.textContent = "Route B 正在启动浏览器 Range/WASM 解密和双轨 MSE…";
-        const routeBModule = await import("/assets/route-b.js?v=0.1.44");
+        const routeBModule = await import("/assets/route-b.js?v=0.1.45");
         if (requestID !== playback.requestId) return;
 
         let session = null;

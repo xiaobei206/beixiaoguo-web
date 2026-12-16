@@ -7,6 +7,7 @@ on:
       - VERSION
       - cmd/beixiaoguo/main.go
       - internal/webui/index.html
+      - internal/imageproxy/**
       - scripts/check-ui-startup.mjs
   workflow_dispatch:
 

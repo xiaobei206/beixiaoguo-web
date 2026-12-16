@@ -1,6 +1,7 @@
 package imageproxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"encoding/json"

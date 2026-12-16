@@ -354,6 +354,93 @@ func (c *diskCache) limitBytes() int64 {
 	return c.maxBytes
 }
 
+// clear deletes only managed image cache files and stale temporary image writes.
+// Other files and subdirectories in the cache directory are deliberately preserved.
+func (c *diskCache) clear() (removedEntries int, freedBytes int64, err error) {
+	if c == nil {
+		return 0, 0, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	failures := 0
+	for key, item := range c.entries {
+		var size int64
+		if info, statErr := os.Stat(item.path); statErr == nil {
+			size = info.Size()
+		}
+		if removeErr := os.Remove(item.path); removeErr != nil && !os.IsNotExist(removeErr) {
+			failures++
+			continue
+		}
+		removedEntries++
+		freedBytes += size
+		delete(c.entries, key)
+		if len(key) >= 32 && c.byPrefix[key[:32]] == key {
+			delete(c.byPrefix, key[:32])
+		}
+	}
+
+	files, readErr := os.ReadDir(c.dir)
+	if readErr != nil {
+		failures++
+	} else {
+		for _, file := range files {
+			if file.IsDir() {
+				continue
+			}
+			name := file.Name()
+			isManagedImage := strings.HasSuffix(name, ".img") && validDiskKey(strings.TrimSuffix(name, ".img"))
+			isTemp := strings.HasPrefix(name, ".image-") && strings.HasSuffix(name, ".tmp")
+			if !isManagedImage && !isTemp {
+				continue
+			}
+			if isManagedImage {
+				key := strings.TrimSuffix(name, ".img")
+				if _, stillTracked := c.entries[key]; stillTracked {
+					continue // tracked file removal failed above
+				}
+			}
+			info, _ := file.Info()
+			if removeErr := os.Remove(filepath.Join(c.dir, name)); removeErr != nil && !os.IsNotExist(removeErr) {
+				failures++
+				continue
+			}
+			if isManagedImage {
+				removedEntries++
+				if info != nil {
+					freedBytes += info.Size()
+				}
+			}
+		}
+	}
+
+	c.bytes = 0
+	c.byPrefix = make(map[string]string)
+	for key, item := range c.entries {
+		c.bytes += item.size
+		if len(key) >= 32 {
+			c.byPrefix[key[:32]] = key
+		}
+	}
+	if failures > 0 {
+		return removedEntries, freedBytes, fmt.Errorf("could not remove %d managed image-cache file(s)", failures)
+	}
+	return removedEntries, freedBytes, nil
+}
+
+// freeSpaceBytes reports available filesystem space for the cache directory.
+func (c *diskCache) freeSpaceBytes() int64 {
+	if c == nil {
+		return 0
+	}
+	var filesystem syscall.Statfs_t
+	if err := syscall.Statfs(c.dir, &filesystem); err != nil {
+		return 0
+	}
+	return int64(filesystem.Bavail) * int64(filesystem.Bsize)
+}
+
 func (c *diskCache) stats() (bytes int64, entries int) {
 	if c == nil {
 		return 0, 0

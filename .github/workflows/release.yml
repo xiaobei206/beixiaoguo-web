@@ -5,10 +5,15 @@ on:
     branches: [main]
     paths:
       - VERSION
-      - cmd/beixiaoguo/main.go
-      - internal/webui/index.html
+      - cmd/beixiaoguo/**
+      - internal/api/**
       - internal/imageproxy/**
+      - internal/media/**
+      - internal/tv/**
+      - internal/webui/**
+      - scripts/build-cenc-wasm.sh
       - scripts/check-ui-startup.mjs
+      - scripts/install-n1.sh
   workflow_dispatch:
 
 permissions:

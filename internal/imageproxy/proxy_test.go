@@ -514,6 +514,63 @@ func TestClearAllInvalidatesLateFetchCacheWrites(t *testing.T) {
 	}
 }
 
+func TestSanitizeImageErrorRedactsSignedURL(t *testing.T) {
+	input := errors.New("conversion failed for https://p9-reading-sign.fqnovelpic.com/cover.heic?signature=super-secret: no HEIC decoder")
+	got := sanitizeImageError(input)
+	if strings.Contains(got, "super-secret") || strings.Contains(got, "p9-reading-sign") {
+		t.Fatalf("sanitized error leaked signed URL details: %q", got)
+	}
+	if !strings.Contains(got, "no HEIC decoder") || !strings.Contains(got, "upstream-url-redacted") {
+		t.Fatalf("sanitized error lost useful failure detail: %q", got)
+	}
+}
+
+func TestServeHTTPRecoversHEICFromP9Mirror(t *testing.T) {
+	source := "https://p9-reading-sign.fqnovelpic.com/novel-pic/2026/cover.heic~tplv-w640.heic?signature=source-secret"
+	p := New()
+	p.validate = func(*url.URL) error { return nil }
+	p.heicConverter = func(context.Context, []byte) ([]byte, error) {
+		return nil, errors.New("p9 mirror should avoid local conversion")
+	}
+	tokenURL := p.Register(source)
+	token := strings.TrimPrefix(tokenURL, "/api/v1/images/")
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9, 0x01}
+	var requestedHosts []string
+	p.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requestedHosts = append(requestedHosts, req.URL.Host)
+		switch req.URL.Host {
+		case "p9-novel.byteimg.com":
+			return imageResponse(req, http.StatusOK, "image/jpeg", jpeg), nil
+		case "p3-novel.byteimg.com", "p6-novel.byteimg.com":
+			return imageResponse(req, http.StatusForbidden, "text/plain", []byte("signed rendition unavailable")), nil
+		default:
+			return imageResponse(req, http.StatusOK, "image/heic", []byte("0000ftypheic")), nil
+		}
+	})}
+	req := httptest.NewRequest(http.MethodGet, tokenURL, nil)
+	req.SetPathValue("token", token)
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("status=%d type=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	if !bytes.Equal(rec.Body.Bytes(), jpeg) {
+		t.Fatalf("body=%v, want JPEG %v", rec.Body.Bytes(), jpeg)
+	}
+	if !containsString(requestedHosts, "p9-novel.byteimg.com") {
+		t.Fatalf("p9 mirror was not attempted: hosts=%v", requestedHosts)
+	}
+}
+
+func containsString(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
+}
+
 func TestOfficialJPEGVariantSupportsP9Mirror(t *testing.T) {
 	raw := "https://p9-reading-sign.fqnovelpic.com/novel-pic/2026/cover~tplv-w640.heic?signature=redacted"
 	got, ok := officialJPEGVariantForHost(raw, "p9-novel.byteimg.com", true)

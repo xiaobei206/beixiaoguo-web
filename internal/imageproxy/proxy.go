@@ -689,6 +689,7 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 	defer item.fetchMu.Unlock()
 
 	p.mu.Lock()
+	generation := p.cacheGeneration
 	if len(item.body) > 0 {
 		if isBrowserDecodableImageData(item.body, item.contentType) {
 			body, contentType, etag := item.body, item.contentType, item.etag
@@ -711,10 +712,15 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 	// A persistent entry may have been written by an older version; load()
 	// automatically removes HEIC/HEIF/AVIF data before the source is requested.
 	if p.disk != nil {
-		if body, contentType, ok := p.disk.load(item.sourceKey); ok {
+		p.cacheWriteMu.RLock()
+		body, contentType, ok := p.disk.load(item.sourceKey)
+		if ok {
+			// Clearing waits for the read lock, so this hit cannot race a manual clear.
 			etag := p.cacheRAM(item, body, contentType)
+			p.cacheWriteMu.RUnlock()
 			return body, contentType, etag, nil
 		}
+		p.cacheWriteMu.RUnlock()
 	}
 
 	sourceURL, err := url.Parse(raw)
@@ -729,7 +735,7 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 		requireJPEG := hasOfficialURL && variantURL == officialURL
 		body, contentType, variantErr := p.fetchSource(ctx, raw, variantURL, requireJPEG)
 		if variantErr == nil && isBrowserDecodableImageData(body, contentType) {
-			return p.cacheFetched(item, body, contentType)
+			return p.cacheFetched(item, body, contentType, generation)
 		}
 		if variantErr == nil {
 			variantErr = fmt.Errorf("image variant is not browser-compatible")
@@ -748,7 +754,7 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 		return nil, "", "", err
 	}
 	if isBrowserDecodableImageData(body, contentType) {
-		return p.cacheFetched(item, body, contentType)
+		return p.cacheFetched(item, body, contentType, generation)
 	}
 
 	if isHEICImage(body, contentType) {
@@ -769,7 +775,7 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 			if rescueErr == nil && isBrowserDecodableImageData(rescueBody, rescueType) {
 				p.logger.Printf("image proxy recovered HEIC cover as JPEG source_host=%q rendition_host=%q bytes=%d",
 					sourceURL.Hostname(), targetHost, len(rescueBody))
-				return p.cacheFetched(item, rescueBody, rescueType)
+				return p.cacheFetched(item, rescueBody, rescueType, generation)
 			}
 			if rescueErr != nil {
 				p.logger.Printf("image proxy HEIC rendition failed source_host=%q rendition_host=%q error_type=%T",
@@ -784,7 +790,7 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 			hasJPEGSignature(jpegBytes) && isBrowserDecodableImageData(jpegBytes, "image/jpeg") {
 			p.logger.Printf("image proxy transcoded HEIC to JPEG source_host=%q bytes=%d->%d",
 				sourceURL.Hostname(), len(body), len(jpegBytes))
-			return p.cacheFetched(item, jpegBytes, "image/jpeg")
+			return p.cacheFetched(item, jpegBytes, "image/jpeg", generation)
 		}
 		return nil, "", "", fmt.Errorf("cover image format is not browser-compatible (%s, path=%s) and no compatible rendition was available",
 			contentType, summarizePathHint(raw))
@@ -926,9 +932,24 @@ func (p *Proxy) cacheRAM(item *entry, body []byte, contentType string) string {
 	return etag
 }
 
-func (p *Proxy) cacheFetched(item *entry, body []byte, contentType string) ([]byte, string, string, error) {
+func imageETag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return "\"" + hex.EncodeToString(sum[:]) + "\""
+}
+
+func (p *Proxy) cacheFetched(item *entry, body []byte, contentType string, generation uint64) ([]byte, string, string, error) {
 	if !isBrowserDecodableImageData(body, contentType) {
 		return nil, "", "", fmt.Errorf("refusing to cache a browser-incompatible image")
+	}
+	// A fetch begun before manual cache maintenance may still complete for its
+	// caller, but it cannot refill RAM or flash after maintenance completes.
+	p.cacheWriteMu.RLock()
+	defer p.cacheWriteMu.RUnlock()
+	p.mu.Lock()
+	generationCurrent := p.cacheGeneration == generation
+	p.mu.Unlock()
+	if !generationCurrent {
+		return body, contentType, imageETag(body), nil
 	}
 	etag := p.cacheRAM(item, body, contentType)
 	if p.disk != nil {
@@ -939,16 +960,31 @@ func (p *Proxy) cacheFetched(item *entry, body []byte, contentType string) ([]by
 	return body, contentType, etag, nil
 }
 
+type HEICConverterInfo struct {
+	Available bool   `json:"available"`
+	Tool      string `json:"tool,omitempty"`
+	Path      string `json:"path,omitempty"`
+}
+
+type ClearCacheResult struct {
+	RAMEntries  int   `json:"ram_entries"`
+	RAMBytes    int64 `json:"ram_bytes"`
+	DiskEntries int   `json:"disk_entries"`
+	DiskBytes   int64 `json:"disk_bytes"`
+}
+
 type CacheStats struct {
-	RAMBytes           int64
-	RAMLimitBytes      int64
-	RAMEntries         int
-	DiskBytes          int64
-	DiskLimitBytes     int64
-	DiskEntries        int
-	FetchActive        int
-	FetchQueued        int
-	FetchQueueCapacity int
+	RAMBytes           int64            `json:"ram_bytes"`
+	RAMLimitBytes      int64            `json:"ram_limit_bytes"`
+	RAMEntries         int              `json:"ram_entries"`
+	DiskBytes          int64            `json:"disk_bytes"`
+	DiskLimitBytes     int64            `json:"disk_limit_bytes"`
+	DiskEntries        int              `json:"disk_entries"`
+	DiskFreeBytes      int64            `json:"disk_free_bytes"`
+	HEICConverter      HEICConverterInfo `json:"heic_converter"`
+	FetchActive        int              `json:"fetch_active"`
+	FetchQueued        int              `json:"fetch_queued"`
+	FetchQueueCapacity int              `json:"fetch_queue_capacity"`
 }
 
 func (p *Proxy) Stats() CacheStats {
@@ -973,8 +1009,78 @@ func (p *Proxy) Stats() CacheStats {
 	if p.disk != nil {
 		stats.DiskBytes, stats.DiskEntries = p.disk.stats()
 		stats.DiskLimitBytes = p.disk.limitBytes()
+		stats.DiskFreeBytes = p.disk.freeSpaceBytes()
 	}
+	stats.HEICConverter = DetectHEICConverter()
 	return stats
+}
+
+// ClearRAM removes all in-memory image bodies and retains persistent copies.
+// It excludes cache writers and advances the generation to invalidate older fetches.
+func (p *Proxy) ClearRAM() ClearCacheResult {
+	p.cacheWriteMu.Lock()
+	defer p.cacheWriteMu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cacheGeneration++
+	var result ClearCacheResult
+	for _, item := range p.byToken {
+		if len(item.body) == 0 {
+			continue
+		}
+		result.RAMEntries++
+		result.RAMBytes += int64(len(item.body))
+		item.body = nil
+		item.contentType = ""
+		item.etag = ""
+		item.cachedAt = time.Time{}
+	}
+	p.cacheBytes = 0
+	return result
+}
+
+// ClearDisk removes managed persistent image entries and never touches unrelated files.
+func (p *Proxy) ClearDisk() (ClearCacheResult, error) {
+	p.cacheWriteMu.Lock()
+	defer p.cacheWriteMu.Unlock()
+	p.mu.Lock()
+	p.cacheGeneration++
+	p.mu.Unlock()
+	var result ClearCacheResult
+	if p.disk == nil {
+		return result, nil
+	}
+	entries, bytes, err := p.disk.clear()
+	result.DiskEntries, result.DiskBytes = entries, bytes
+	return result, err
+}
+
+// ClearAll atomically clears RAM and persistent image caches.
+func (p *Proxy) ClearAll() (ClearCacheResult, error) {
+	p.cacheWriteMu.Lock()
+	defer p.cacheWriteMu.Unlock()
+	p.mu.Lock()
+	p.cacheGeneration++
+	var result ClearCacheResult
+	for _, item := range p.byToken {
+		if len(item.body) == 0 {
+			continue
+		}
+		result.RAMEntries++
+		result.RAMBytes += int64(len(item.body))
+		item.body = nil
+		item.contentType = ""
+		item.etag = ""
+		item.cachedAt = time.Time{}
+	}
+	p.cacheBytes = 0
+	p.mu.Unlock()
+	if p.disk != nil {
+		entries, bytes, err := p.disk.clear()
+		result.DiskEntries, result.DiskBytes = entries, bytes
+		return result, err
+	}
+	return result, nil
 }
 
 // Configure applies runtime cache limits without restarting the service.

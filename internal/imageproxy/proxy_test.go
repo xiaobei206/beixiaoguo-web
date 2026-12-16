@@ -391,7 +391,7 @@ func TestServeHTTPRefetchesLegacyHEICCacheAsJPEG(t *testing.T) {
 				t.Fatal("registered image entry is missing")
 			}
 
-			legacyHEIC := []byte("0000000cftypheic")
+			legacyHEIC := []byte("0000ftypheic")
 			jpeg := []byte{0xff, 0xd8, 0xff, 0xd9, 0x01}
 			switch cacheKind {
 			case "ram":
@@ -439,7 +439,7 @@ func TestServeHTTPRefetchesLegacyHEICCacheAsJPEG(t *testing.T) {
 }
 
 func TestBrowserDecodableImageDataRejectsMislabeledHEIC(t *testing.T) {
-	body := []byte("0000000cftypheic")
+	body := []byte("0000ftypheic")
 	if isBrowserDecodableImageData(body, "image/jpeg") {
 		t.Fatal("HEIC file signature must not be trusted when MIME incorrectly says image/jpeg")
 	}

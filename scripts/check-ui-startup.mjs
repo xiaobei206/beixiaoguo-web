@@ -129,7 +129,8 @@ const window = {
   innerHeight: 800,
   scrollY: 0,
   navigator: { userAgent: "iPhone", platform: "iPhone", maxTouchPoints: 5, standalone: false, mediaSession },
-  location: { origin: "http://127.0.0.1:8780" },
+  location: { origin: "http://127.0.0.1:8780", href:"http://127.0.0.1:8780/", pathname:"/", search:"", hash:"" },
+  history: { state:null, pushState(state) { this.state=state; }, replaceState(state) { this.state=state; }, back() {} },
   MediaMetadata: MockMediaMetadata,
   setTimeout() { return 1; },
   clearTimeout() {},
@@ -140,6 +141,7 @@ const window = {
   addEventListener() {}
 };
 const document = {
+  body: getElement("body"),
   querySelector: getElement,
   querySelectorAll() { return []; },
   documentElement: { scrollHeight: 1200 },
@@ -211,6 +213,7 @@ vm.runInNewContext(source, {
   localStorage,
   fetch,
   AbortController,
+  URL,
   URLSearchParams
 });
 
@@ -453,6 +456,14 @@ assert.match(source, /stage\.addEventListener\("touchstart"/, "The video stage m
 assert.match(source, /changeEpisode\(dy < 0 \? 1 : -1\)/, "Vertical swipes must change episodes");
 assert.doesNotMatch(source, /if \(touchMoved \|\| Math\.abs\(dy\) < 55/, "Movement that cancels long-press must not also cancel swipe-to-change-episode");
 assert.doesNotMatch(source, /上滑下一集|下滑上一集|临时 2× 倍速/, "The video should not show persistent gesture instructions or a temporary speed text overlay");
+assert.ok(indexSource.includes('id="debug-mode-enabled"'), "Settings must expose the global Debug switch");
+assert.ok(indexSource.includes('id="debug-drawer"'), "The page must include the Debug report drawer");
+assert.match(source, /function browserSnapshot/, "Debug must capture browser and player state");
+assert.match(source, /function probeFailedImage/, "Image failures must record HTTP status, MIME and proxy error type");
+assert.match(source, /function recoverImageFromSeries/, "Broken old cover tokens must refresh the series detail");
+assert.match(source, /function renderEpisodeRanges/, "Long episode lists must be rendered in groups");
+assert.match(source, /playback\.route-b\.auto-fallback/, "Route B failures must trigger automatic proxy fallback");
+assert.match(routeBSource, /prefetchNextGop\(index \+ 1, expectedGeneration\)/, "Route B must prefetch the next GOP");
 assert.match(source, /function handleGridImageError/, "Catalogue images must have an automatic recovery handler");
 assert.match(source, /data-original-src=/, "Catalogue cards must keep the original image URL for retry");
 assert.match(source, /_bxg_retry=/, "A failed image must be retried with a fresh browser cache key");

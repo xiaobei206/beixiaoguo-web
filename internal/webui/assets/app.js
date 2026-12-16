@@ -192,8 +192,11 @@
       // Older Safari versions do not implement Popover. Place fallback inside
       // the active dialog, where it is not hidden by the modal top layer.
       const activeDialog = document.querySelector("dialog[open]");
-      if (activeDialog && el.parentElement !== activeDialog) activeDialog.appendChild(el);
-      else if (!activeDialog && el.parentElement !== document.body) document.body.appendChild(el);
+      if (activeDialog && typeof activeDialog.appendChild === "function" && el.parentElement !== activeDialog) {
+        activeDialog.appendChild(el);
+      } else if (!activeDialog && document.body && typeof document.body.appendChild === "function" && el.parentElement !== document.body) {
+        document.body.appendChild(el);
+      }
       el.dataset.fallbackOpen = "1";
     }
     el.classList.add("show");

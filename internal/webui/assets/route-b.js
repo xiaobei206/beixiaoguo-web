@@ -1,6 +1,7 @@
 import { probeDirectMediaMetadata } from "./cenc-probe.js?v=0.1.45";
 import { watchGoRuntimeExit } from "./wasm-runtime-lifecycle.js?v=0.1.45";
 
+const ROUTE_B_MOBILE = typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || "");
 export const ROUTE_B_LIMITS = Object.freeze({
   maxRequests: 32,
   maxRangeBytes: 4 * 1024 * 1024,
@@ -10,9 +11,9 @@ export const ROUTE_B_LIMITS = Object.freeze({
   maxMediaWindows: 4,
   maxSessionRequests: 8192,
   maxSessionRangeBytes: 512 * 1024 * 1024,
-  startupGopCount: 3,
-  bufferAheadSeconds: 24,
-  backBufferSeconds: 45
+  startupGopCount: ROUTE_B_MOBILE ? 2 : 3,
+  bufferAheadSeconds: ROUTE_B_MOBILE ? 30 : 60,
+  backBufferSeconds: ROUTE_B_MOBILE ? 30 : 60
 });
 
 let wasmRuntimePromise = null;
@@ -761,12 +762,35 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
     void stopSession({ restoreOriginal: false, fromPump: true });
   };
 
+  let prefetchedGop = null;
+  const clearPrefetchedGop = () => { prefetchedGop = null; };
+  const buildGopRaw = async (index) => parseWasmJSON(await awaitRouteBOperation(
+    withRouteBLayoutLease(state, () => state.api.buildGopSegments(state.layoutId, index, state.leaseId)),
+    signal, state
+  ), "buildGopSegments");
+  const prefetchNextGop = (index, expectedGeneration) => {
+    if (!active || stopped || fatal || (signal && signal.aborted) ||
+        expectedGeneration !== generation || index >= gops.length) return;
+    if (prefetchedGop && prefetchedGop.index === index && prefetchedGop.generation === expectedGeneration) return;
+    // Only one speculative GOP is retained. The next build is kicked off after
+    // the current WASM build has completed and runs while MSE appends its buffers.
+    const promise = Promise.resolve().then(() => buildGopRaw(index));
+    promise.catch(() => {}); // A later consumer observes the same rejection.
+    prefetchedGop = {index, generation:expectedGeneration, promise};
+    emit("playback.cenc.route-b.continuous.gop-prefetch-start", "debug", {gopIndex:index, generation:expectedGeneration});
+  };
+  const consumeGopRaw = async (index, expectedGeneration) => {
+    if (prefetchedGop && prefetchedGop.index === index && prefetchedGop.generation === expectedGeneration) {
+      const pending = prefetchedGop.promise;
+      prefetchedGop = null;
+      return await awaitRouteBOperation(pending, signal, state);
+    }
+    return buildGopRaw(index);
+  };
+
   const appendGop = async (index, expectedGeneration) => {
     if (signal && signal.aborted) throw routeBAbortError();
-    const raw = parseWasmJSON(await awaitRouteBOperation(
-      withRouteBLayoutLease(state, () => state.api.buildGopSegments(state.layoutId, index, state.leaseId)),
-      signal, state
-    ), "buildGopSegments");
+    const raw = await consumeGopRaw(index, expectedGeneration);
     const actualStart = Number(raw && raw.startSec), actualEnd = Number(raw && raw.endSec);
     const expected = gops[index];
     if (!expected || !Number.isFinite(actualStart) || !Number.isFinite(actualEnd) ||
@@ -783,6 +807,10 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
       v.fill(0); a.fill(0);
       return false;
     }
+    // Prepare the next GOP before the current native MSE append finishes.
+    // The current GOP's WASM call has completed, so this does not run two WASM
+    // transformations at once and retains at most one prefetched segment pair.
+    prefetchNextGop(index + 1, expectedGeneration);
     try {
       await appendTrackWithQuotaRetry(videoBuffer, v);
       if (!active || stopped) { a.fill(0); return false; }
@@ -900,6 +928,7 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
   };
 
   const onSeeking = () => {
+    clearPrefetchedGop();
     const targetIndex = findRouteBGopIndex(gops, currentTime());
     generation++;
     recoveryTarget = hasCurrentTime() ? -1 : targetIndex;
@@ -1021,6 +1050,7 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
     void schedulePump();
 
     async function stopSession(stopOptions = {}) {
+      clearPrefetchedGop();
       if (!stopPromise) {
         stopPromise = (async () => {
           if (stopped) return;

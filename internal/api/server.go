@@ -58,6 +58,8 @@ type Server struct {
 	preheatMu      sync.Mutex
 	preheat         preheatStatus
 	preheatTrigger chan struct{}
+	preheatCancel context.CancelFunc
+	preheatStopRequested bool
 	preheatRateMu  sync.Mutex
 	preheatLastCall time.Time
 
@@ -104,6 +106,8 @@ func newHandler(client *sdk.Client, version string, logger *log.Logger, startPre
 	mux.HandleFunc("GET /api/v1/settings", s.handleSettings)
 	mux.HandleFunc("PUT /api/v1/settings", s.handleSettings)
 	mux.HandleFunc("POST /api/v1/preheat/run", s.preheatRun)
+	mux.HandleFunc("POST /api/v1/preheat/stop", s.preheatStop)
+	mux.HandleFunc("POST /api/v1/cache/clear", s.clearCache)
 	mux.HandleFunc("POST /api/v1/identity/reset", s.resetAnonymousIdentity)
 	mux.HandleFunc("POST /api/v1/playback/activity", s.playbackActivity)
 	mux.HandleFunc("GET /api/v1/debug/report", s.debugReport)
@@ -228,6 +232,86 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) clearAPICache() (entries int, freedBytes int) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	entries, freedBytes = len(s.apiCache), s.cacheBytes
+	s.apiCache = make(map[string]cacheEntry)
+	s.cacheBytes = 0
+	return entries, freedBytes
+}
+
+func (s *Server) clearCache(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 2048)
+	var input struct {
+		Scope string `json:"scope"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_CACHE_CLEAR", "清理缓存参数无效", "")
+		return
+	}
+	scope := strings.ToLower(strings.TrimSpace(input.Scope))
+	switch scope {
+	case "images_ram", "images_disk", "images_all", "api", "all":
+	default:
+		writeError(w, http.StatusBadRequest, "INVALID_CACHE_SCOPE", "不支持的清理范围："+scope, "")
+		return
+	}
+
+	// Maintenance should not be immediately undone by the idle image preheater.
+	if scope != "api" {
+		s.stopPreheatForMaintenance()
+	}
+	result := map[string]any{"scope": scope}
+	var clearErr error
+	switch scope {
+	case "images_ram":
+		if s.images != nil {
+			result["images"] = s.images.ClearRAM()
+		}
+	case "images_disk":
+		if s.images != nil {
+			cleared, err := s.images.ClearDisk()
+			result["images"], clearErr = cleared, err
+		}
+	case "images_all":
+		if s.images != nil {
+			cleared, err := s.images.ClearAll()
+			result["images"], clearErr = cleared, err
+		}
+	case "api":
+		entries, freed := s.clearAPICache()
+		result["api_entries"], result["api_bytes"] = entries, freed
+	case "all":
+		if s.images != nil {
+			cleared, err := s.images.ClearAll()
+			result["images"], clearErr = cleared, err
+		}
+		entries, freed := s.clearAPICache()
+		result["api_entries"], result["api_bytes"] = entries, freed
+	}
+	if clearErr != nil {
+		result["partial"] = true
+		s.recordDebugEvent("cache", "cache.clear-partial", "error", map[string]any{"scope": scope, "error": clearErr.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"error": map[string]any{"code": "CACHE_CLEAR_FAILED", "message": "缓存已部分清理，但有闪存文件无法删除；请检查目录权限"},
+			"cleared": result,
+		})
+		return
+	}
+	s.recordDebugEvent("cache", "cache.cleared", "info", result)
+	response := settingsResponse(s)
+	response["cleared"] = result
+	writeJSON(w, http.StatusOK, response)
+}
+
 func (s *Server) resetAnonymousIdentity(w http.ResponseWriter, r *http.Request) {
 	if err := s.client.ResetDevice(r.Context()); err != nil {
 		s.logger.Printf("manual anonymous identity reset failed scope=n1-service-process error_type=%T", err)
@@ -269,6 +353,8 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 			"image_disk_entries": imageStats.DiskEntries,
 			"image_disk_bytes": imageStats.DiskBytes,
 			"image_disk_limit_bytes": imageStats.DiskLimitBytes,
+			"image_disk_free_bytes": imageStats.DiskFreeBytes,
+			"heic_converter": imageStats.HEICConverter,
 		},
 		"upstream_queue": map[string]any{
 			"active": len(s.slots),

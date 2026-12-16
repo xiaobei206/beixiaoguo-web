@@ -477,3 +477,21 @@ body { padding-top:env(safe-area-inset-top); }
   .settings-button { padding: 7px 9px; font-size: 11px; }
   .settings-fields { grid-template-columns: 1fr; }
 }
+
+
+.debug-toggle-button { border-color:rgba(241,106,138,.45); color:#ffd9e3; }
+.debug-toggle-button[hidden] { display:none!important; }
+.debug-settings-section { border-color:rgba(241,106,138,.3); background:rgba(241,106,138,.035); }
+.debug-drawer { position:fixed; z-index:20000; inset:max(10px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left)); display:flex; flex-direction:column; min-height:0; overflow:hidden; border:1px solid rgba(241,106,138,.56); border-radius:14px; background:rgba(14,14,20,.985); color:#e8e1eb; box-shadow:0 28px 100px rgba(0,0,0,.78); }
+.debug-drawer[hidden] { display:none!important; }
+.debug-header { flex:0 0 auto; display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:10px 12px; background:#1a171f; border-bottom:1px solid var(--line); }
+.debug-title-group { min-width:120px; display:grid; gap:4px; }
+.debug-title-group strong { font-size:13px; }
+#debug-summary { color:#c7a8b7; font-size:10px; }
+.debug-actions { display:flex; flex-wrap:wrap; gap:5px; margin-left:auto; }
+.debug-actions button { font-size:10px; padding:5px 7px; }
+.debug-tabs { flex:0 0 auto; display:flex; gap:5px; overflow-x:auto; padding:9px 10px; border-bottom:1px solid var(--line); }
+.debug-tab { flex:0 0 auto; border:1px solid var(--line); border-radius:7px; padding:6px 10px; background:rgba(255,255,255,.03); color:var(--muted); font-size:11px; cursor:pointer; }
+.debug-tab.active { border-color:var(--berry); color:#ffe1e9; background:rgba(241,106,138,.16); }
+.debug-output { flex:1 1 auto; min-height:0; margin:0; padding:12px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:#d8d4de; background:#101015; font:11px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; tab-size:2; }
+@media(max-width:600px) { .debug-drawer{inset:max(4px,env(safe-area-inset-top)) 4px max(4px,env(safe-area-inset-bottom));border-radius:10px}.debug-header{padding:7px}.debug-actions{margin-left:0}.debug-actions button{padding:4px 5px;font-size:9px}.debug-tabs{padding:6px}.debug-output{padding:8px;font-size:10px} }

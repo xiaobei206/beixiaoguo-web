@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestDebugDiagnosticsAreDisabledByDefault(t *testing.T) {
@@ -19,6 +20,22 @@ func TestDebugDiagnosticsAreDisabledByDefault(t *testing.T) {
 	imageResponse := httptest.NewRecorder()
 	s.debugImages(imageResponse, imageRequest)
 	if imageResponse.Code != http.StatusForbidden { t.Fatalf("debug images status=%d, want 403", imageResponse.Code) }
+}
+
+func TestRecordHTTPDebugIgnoresSuccessfulDebugEndpoints(t *testing.T) {
+	settings := &settingsStore{value: defaultRuntimeSettings()}
+	cfg := settings.Get()
+	cfg.DebugEnabled = true
+	settings.value = cfg
+	s := &Server{version: "test", settings: settings}
+	recorder := httptest.NewRecorder()
+	recorder.WriteHeader(http.StatusOK)
+	capture := &diagnosticResponseWriter{ResponseWriter: recorder, status: http.StatusOK, wrote: true}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/debug/report?limit=300", nil)
+	s.recordHTTPDebug(req, "test", time.Now(), capture)
+	if got := len(s.recentDebugEvents(10)); got != 0 {
+		t.Fatalf("successful debug request created %d recursive events, want 0", got)
+	}
 }
 
 func TestApplySettingsClearsServerEventsWhenDebugDisabled(t *testing.T) {

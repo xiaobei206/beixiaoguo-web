@@ -495,3 +495,95 @@ body { padding-top:env(safe-area-inset-top); }
 .debug-tab.active { border-color:var(--berry); color:#ffe1e9; background:rgba(241,106,138,.16); }
 .debug-output { flex:1 1 auto; min-height:0; margin:0; padding:12px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:#d8d4de; background:#101015; font:11px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; tab-size:2; }
 @media(max-width:600px) { .debug-drawer{inset:max(4px,env(safe-area-inset-top)) 4px max(4px,env(safe-area-inset-bottom));border-radius:10px}.debug-header{padding:7px}.debug-actions{margin-left:0}.debug-actions button{padding:4px 5px;font-size:9px}.debug-tabs{padding:6px}.debug-output{padding:8px;font-size:10px} }
+
+
+/* Theatre layout: independent episode scrolling and a stable player viewport. */
+body.in-watch-view { overflow:hidden; }
+body.in-watch-view .app-shell { display:none; }
+#detail-dialog.watch-mode {
+ position:fixed; inset:0; width:100vw; max-width:none; height:100vh; height:100dvh;
+ max-height:none; margin:0; padding:0; border:0; border-radius:0; overflow:hidden;
+ color:var(--text); background:var(--bg); box-shadow:none;
+}
+#detail-dialog.watch-mode::backdrop { background:#09090d; backdrop-filter:none; }
+#detail-dialog.watch-mode .detail-content { width:100%; height:100%; max-height:100%; min-height:0; padding:0; overflow:hidden; }
+.watch-page { height:100%; min-height:0; display:flex; flex-direction:column; background:#111116; }
+.watch-topbar {
+ flex:0 0 auto; min-height:58px; display:flex; align-items:center; gap:14px;
+ padding:max(8px,env(safe-area-inset-top)) max(58px,env(safe-area-inset-right)) 10px max(16px,env(safe-area-inset-left));
+ border-bottom:1px solid var(--line); background:rgba(17,17,22,.96); box-shadow:0 6px 24px rgba(0,0,0,.16);
+}
+.watch-topbar-title { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
+.watch-topbar-title h2 { margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:17px; }
+.watch-topbar-title .detail-meta { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:11px; }
+.watch-favorite { flex:0 0 auto; }
+#detail-dialog.watch-mode > .dialog-close { position:absolute; top:8px; right:8px; margin:0; z-index:10; }
+.watch-layout { flex:1 1 auto; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) minmax(330px,390px); gap:16px; width:100%; padding:16px; overflow:hidden; }
+.watch-stage-col { min-width:0; min-height:0; display:flex; flex-direction:column; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }
+.watch-stage-col .playback-panel { display:flex; flex-direction:column; flex:0 0 auto; margin:0; padding:12px; }
+.watch-stage-col #web-player { max-height:min(68vh,760px); }
+.watch-stage-col .player-stage { flex:0 0 auto; }
+.watch-sidebar {
+ min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; padding:13px;
+ border:1px solid var(--line); border-radius:14px; background:var(--panel); box-shadow:0 12px 40px rgba(0,0,0,.16);
+}
+.watch-sidebar .watch-series-card { flex:0 0 auto; margin:0 0 10px; padding:0 0 10px; border-bottom:1px solid var(--line); align-items:flex-start; }
+.watch-sidebar .watch-series-card img { width:62px; height:83px; flex:0 0 62px; object-fit:cover; border-radius:8px; }
+.watch-sidebar .watch-series-card .detail-copy { min-width:0; padding:0; }
+.watch-sidebar .watch-series-card .detail-copy h2 { font-size:15px; margin:4px 0; }
+.watch-sidebar .watch-series-card .detail-copy p { font-size:11px; line-height:1.5; margin:4px 0; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.watch-sidebar .season-section { flex:0 0 auto; max-height:25%; overflow:auto; margin:0 0 10px; padding:10px; }
+.watch-sidebar .season-list { flex-wrap:nowrap; overflow-x:auto; padding-bottom:3px; }
+.watch-sidebar .season-chip { flex:0 0 auto; }
+.episode-panel-head { flex:0 0 auto; margin-bottom:9px; }
+.episode-panel-head .episode-heading { margin:0 0 8px; display:flex; align-items:center; gap:7px; }
+.episode-panel-head small { color:var(--muted); font-size:11px; font-weight:500; }
+.episode-range-tabs { display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; scrollbar-width:thin; }
+.episode-range-tabs[hidden] { display:none; }
+.episode-range-tabs .debug-tab { flex:0 0 auto; padding:4px 9px; border-radius:999px; font-size:11px; }
+.episode-scroll { flex:1 1 auto; min-height:120px; overflow-y:auto; overscroll-behavior:contain; padding-right:4px; }
+.watch-sidebar .episode-grid { grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; }
+.watch-sidebar .episode-chip { min-height:38px; font-size:11px; }
+.watch-sidebar .episode-chip.playing { border-color:var(--berry); color:#ffe0e9; background:rgba(241,106,138,.16); }
+.watch-description { flex:0 0 auto; margin-top:10px; padding:10px 2px 0; border-top:1px solid var(--line); color:var(--muted); font-size:11px; line-height:1.6; }
+.watch-description p { margin:5px 0; }
+.player-idle-overlay {
+ position:absolute; inset:0; z-index:3; display:grid; place-items:center; margin:0; padding:16px;
+ border:0; border-radius:0; color:#fff; font-size:13px; font-weight:650; cursor:pointer;
+ background:linear-gradient(180deg,rgba(0,0,0,.18),rgba(0,0,0,.6));
+}
+.player-idle-overlay[hidden] { display:none!important; }
+#player-stage { position:relative; }
+@media(max-width:960px) {
+ #detail-dialog.watch-mode .watch-topbar { min-height:48px; gap:8px; padding-left:12px; padding-right:58px; }
+ #detail-dialog.watch-mode .watch-topbar-title h2 { font-size:14px; }
+ #detail-dialog.watch-mode .watch-layout { display:flex; flex-direction:column; gap:0; padding:0; }
+ #detail-dialog.watch-mode .watch-stage-col { flex:0 0 auto; max-height:51dvh; overflow:hidden; padding:6px 8px; border-bottom:1px solid var(--line); background:#09090d; }
+ #detail-dialog.watch-mode .watch-stage-col .playback-panel { padding:5px; border:0; background:transparent; }
+ #detail-dialog.watch-mode .watch-stage-col #web-player { max-height:30dvh; aspect-ratio:16/9; }
+ #detail-dialog.watch-mode .watch-stage-col .player-toolbar { gap:5px; margin-bottom:5px; }
+ #detail-dialog.watch-mode .watch-stage-col .player-toolbar>span { flex-basis:100%; font-size:11px; }
+ #detail-dialog.watch-mode .watch-stage-col .quality-control { margin-left:auto; }
+ #detail-dialog.watch-mode .watch-stage-col .quality-control select { max-width:90px; padding:4px 6px; }
+ #detail-dialog.watch-mode .watch-stage-col .player-action,#detail-dialog.watch-mode .watch-stage-col .player-close { padding:5px 7px; font-size:10px; }
+ #detail-dialog.watch-mode .watch-stage-col .player-nav { padding-top:4px; }
+ #detail-dialog.watch-mode .watch-stage-col .player-nav button { padding:5px 9px; }
+ #detail-dialog.watch-mode .watch-stage-col .playback-status { padding-top:3px; font-size:10px; }
+ #detail-dialog.watch-mode .watch-sidebar { flex:1 1 auto; min-height:0; padding:8px 10px max(10px,env(safe-area-inset-bottom)); border:0; border-radius:0; background:var(--bg); }
+ #detail-dialog.watch-mode .watch-sidebar .watch-series-card { margin-bottom:7px; padding-bottom:7px; }
+ #detail-dialog.watch-mode .watch-sidebar .watch-series-card img { width:43px; height:58px; flex-basis:43px; }
+ #detail-dialog.watch-mode .watch-sidebar .watch-series-card .detail-copy h2 { font-size:12px; }
+ #detail-dialog.watch-mode .watch-sidebar .watch-series-card .detail-copy p { -webkit-line-clamp:2; font-size:10px; }
+ #detail-dialog.watch-mode .watch-sidebar .season-section { max-height:18%; padding:7px; margin-bottom:7px; }
+ #detail-dialog.watch-mode .watch-sidebar .season-heading { font-size:12px; }
+ #detail-dialog.watch-mode .watch-sidebar .season-chip { min-height:30px; padding:4px 8px; }
+ #detail-dialog.watch-mode .watch-sidebar .episode-grid { grid-template-columns:repeat(5,minmax(0,1fr)); gap:5px; }
+ #detail-dialog.watch-mode .watch-sidebar .episode-chip { min-height:34px; font-size:10px; }
+ #detail-dialog.watch-mode .watch-description { margin-top:7px; }
+}
+@media(max-width:520px) {
+ #detail-dialog.watch-mode>.dialog-close { top:4px; right:4px; }
+ #detail-dialog.watch-mode .watch-stage-col { max-height:53dvh; }
+ #detail-dialog.watch-mode .watch-stage-col #web-player { max-height:30dvh; }
+ #detail-dialog.watch-mode .watch-sidebar .episode-grid { grid-template-columns:repeat(5,minmax(0,1fr)); }
+}

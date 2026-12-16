@@ -9,10 +9,11 @@
   <meta name="apple-mobile-web-app-title" content="贝小果">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" href="/assets/icon-192.png">
   <link rel="apple-touch-icon" href="/assets/icon-192.png">
   <title>贝小果 · 短剧时间</title>
-  <link rel="stylesheet" href="/assets/app.css?v=0.1.48">
-  <script defer src="/assets/app.js?v=0.1.48"></script>
+  <link rel="stylesheet" href="/assets/app.css?v=0.1.49">
+  <script defer src="/assets/app.js?v=0.1.49"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -78,7 +79,7 @@
     </main>
 
     <footer class="footer">
-      <span>贝小果 <b>0.1.48</b></span>
+      <span>贝小果 <b>0.1.49</b></span>
       <span>只在你的家庭网络中提供服务 · 浏览数据保存在当前浏览器</span>
     </footer>
   </div>
@@ -97,7 +98,7 @@
     <button id="cast-dialog-close" class="dialog-close" type="button" aria-label="关闭">×</button>
     <div class="detail-content">
       <h2>选择接力设备</h2>
-      <p class="detail-meta">选择同一局域网内正在运行的电视</p>
+      <p class="detail-meta">选择同一局域网内开启接力的电视或手机</p>
       <div id="cast-dialog-content" class="cast-dialog-content"></div>
     </div>
   </dialog>
@@ -169,7 +170,7 @@
     </div>
   </dialog>
 
-  <aside id="debug-drawer" class="debug-drawer" hidden aria-label="Debug 诊断面板">
+  <dialog id="debug-drawer" class="debug-drawer" hidden aria-label="Debug 诊断面板">
     <header class="debug-header">
       <div class="debug-title-group"><strong>贝小果 · 深度诊断</strong><span id="debug-summary">Debug 已关闭</span></div>
       <div class="debug-actions">
@@ -190,8 +191,8 @@
       <button type="button" class="debug-tab" data-debug-tab="browser">浏览器状态</button>
     </nav>
     <pre id="debug-output" class="debug-output" role="log" aria-live="polite">在设置中启用 Debug 后，这里会显示详细诊断。</pre>
-  </aside>
+  </dialog>
   <button id="pip-hold-speed" class="pip-hold-speed hold-speed-button" type="button" aria-label="按住临时 2 倍速，松开恢复已设置倍速" hidden>按住 2×</button>
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="toast" class="toast" role="status" aria-live="polite"></dialog>
 </body>
 </html>

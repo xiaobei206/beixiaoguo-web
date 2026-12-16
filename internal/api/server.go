@@ -470,11 +470,16 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		detail := map[string]any{"episode_id": episodeID, "quality_requested": quality, "transport": transport, "resolved": true}
-		if info, ok := result.(map[string]any); ok {
-			if protected, ok := info["protected"].(bool); ok { detail["protected"] = protected }
-			if qualityValue, ok := info["quality"].(string); ok { detail["quality_selected"] = qualityValue }
-			if _, ok := info["src"]; ok { detail["source_url"] = "[redacted]" }
-			if sources, ok := info["backup_sources"].([]any); ok { detail["backup_source_count"] = len(sources) }
+		if info, ok := result.(*media.PlayInfo); ok && info != nil {
+			detail["protected"] = info.Protected
+			detail["quality_selected"] = info.Quality
+			detail["codec"] = info.Codec
+			detail["width"] = info.Width
+			detail["height"] = info.Height
+			detail["backup_source_count"] = len(info.BackupSources)
+			if info.Source != "" {
+				detail["source_url"] = "[redacted]"
+			}
 		}
 		s.recordDebugEvent("playback", "play.prepare.ok", "info", detail)
 		return result, nil

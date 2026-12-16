@@ -135,10 +135,14 @@
 
   function showToast(message) {
     const el = $("#toast");
+    if (typeof el.show === "function" && !el.open) el.show();
     el.textContent = message;
     el.classList.add("show");
     window.clearTimeout(state.toastTimer);
-    state.toastTimer = window.setTimeout(() => el.classList.remove("show"), 2400);
+    state.toastTimer = window.setTimeout(() => {
+      el.classList.remove("show");
+      if (typeof el.close === "function" && el.open) el.close();
+    }, 2400);
   }
 
   async function request(path, options) {
@@ -236,13 +240,14 @@
   function applyDebugMode(enabled) {
     debugState.enabled=!!enabled;
     if($("#debug-toggle-button")) $("#debug-toggle-button").hidden=!debugState.enabled;
+    if($("#watch-debug-button")) $("#watch-debug-button").hidden=!debugState.enabled;
     if($("#debug-mode-enabled")) $("#debug-mode-enabled").checked=debugState.enabled;
     if(document.body&&document.body.classList) document.body.classList.toggle("debug-enabled",debugState.enabled);
     if(!debugState.enabled) {
       debugState.events=[];
       debugState.images.clear();
       debugState.server=null;
-      if($("#debug-drawer")) $("#debug-drawer").hidden=true;
+      closeDebugDrawer();
     }
     if($("#debug-summary")) $("#debug-summary").textContent=debugState.enabled?"已启用 · RAM 环形日志 · 脱敏":"Debug 已关闭";
   }
@@ -294,9 +299,18 @@
   function openDebugDrawer(tab) {
     if(!debugState.enabled){showToast("请先在设置中启用 Debug 诊断模式");return;}
     if(tab)debugState.tab=tab;
-    const drawer=$("#debug-drawer");drawer.hidden=false;
+    const drawer=$("#debug-drawer");
+    drawer.hidden=false;
+    if(typeof drawer.showModal==="function"&&!drawer.open) drawer.showModal();
     drawer.querySelectorAll("[data-debug-tab]").forEach(b=>b.classList.toggle("active",b.dataset.debugTab===debugState.tab));
     void renderDebugPanel();
+  }
+
+  function closeDebugDrawer() {
+    const drawer=$("#debug-drawer");
+    if(!drawer)return;
+    if(drawer.open&&typeof drawer.close==="function")drawer.close();
+    drawer.hidden=true;
   }
 
   async function copyDebugReport() {
@@ -327,8 +341,12 @@
     const item={time:new Date().toISOString(),title:String(title||""),source:debugPath(url),attempts:Number(attempts)||0,status:0,content_type:"",proxy_error:"",retry_after:""};
     try {const r=await fetch(url,{method:"HEAD",cache:"no-store"});item.status=r.status;item.content_type=r.headers.get("content-type")||"";item.proxy_error=r.headers.get("x-bxg-image-error")||"";item.retry_after=r.headers.get("retry-after")||"";item.content_length=r.headers.get("content-length")||"";if(r.ok&&item.content_type.includes("image/heic"))item.proxy_error=item.proxy_error||"BROWSER_CANNOT_DECODE_HEIC";}
     catch(e){item.proxy_error="NETWORK_ERROR";item.message=String(e&&e.message||e);}
-    debugState.images.set(item.source+"|"+item.title,debugRedact(item,"",0));while(debugState.images.size>250)debugState.images.delete(debugState.images.keys().next().value);
-    recordDebugEvent("image.probe",item.status>=400?"error":"warn",item,"images");
+    if (debugState.enabled) {
+      debugState.images.set(item.source+"|"+item.title,debugRedact(item,"",0));
+      while(debugState.images.size>250)debugState.images.delete(debugState.images.keys().next().value);
+      recordDebugEvent("image.probe",item.status>=400?"error":"warn",item,"images");
+    }
+    return item;
   }
 
   async function recoverImageFromSeries(image,oldSource,placeholder) {
@@ -453,8 +471,13 @@
     if (typeof placeholder.setAttribute === "function") placeholder.setAttribute("aria-label", "封面加载失败");
     image.dataset.bxgRecoveryBusy = "1";
     image.replaceWith(placeholder);
-    if (debugState.enabled) void probeFailedImage(source, image.alt, attempts);
-    void recoverImageFromSeries(image, source, placeholder);
+    // A failed decode with HTTP 200 (notably HEIC) does not need a new series
+    // detail request. Refresh the source only if the image token is truly gone.
+    void probeFailedImage(source, image.alt, attempts).then((result) => {
+      if (result && result.status === 404 && result.proxy_error === "TOKEN_NOT_FOUND") {
+        void recoverImageFromSeries(image, source, placeholder);
+      }
+    });
   }
 
   function renderCards(items, append) {
@@ -633,6 +656,8 @@
 
   function scheduleAutoLoad(view, key, delay) {
     window.setTimeout(() => {
+      const watchDialog = $("#detail-dialog");
+      if (watchDialog && watchDialog.open) return;
       if (state.view === view && state.activeViewKey === key && !state.busy && state.hasMore &&
           (state.items.length < INITIAL_PRELOAD_TARGET || isNearPageEnd())) {
         loadView(view, true);
@@ -1262,7 +1287,7 @@
     if (!getPlayerFullscreenElement() && !isNativeVideoFullscreen(video)) panel.classList.remove("manual-fullscreen");
     button.textContent = active ? "退出系统全屏" : "系统全屏";
     button.setAttribute("aria-pressed", active ? "true" : "false");
-    if (closeButton) closeButton.textContent = active || panel.classList.contains("web-fullscreen") ? "退出全屏" : "收起";
+    if (closeButton) closeButton.textContent = active || panel.classList.contains("web-fullscreen") ? "退出全屏" : "返回片库";
   }
 
   async function exitPlayerSystemFullscreen(video) {
@@ -1371,7 +1396,7 @@
     }
     button.textContent = enabled ? "退出网页全屏" : "网页全屏";
     button.setAttribute("aria-pressed", enabled ? "true" : "false");
-    if (closeButton) closeButton.textContent = enabled ? "退出全屏" : "收起";
+    if (closeButton) closeButton.textContent = enabled ? "退出全屏" : "返回片库";
   }
 
   function parseSeasonNumber(raw) {
@@ -1507,7 +1532,7 @@
       const start=page*pageSize,chunk=(episodes||[]).slice(start,start+pageSize);
       grid.innerHTML=chunk.map((ep,offset)=>{
         const index=start+offset,number=ep.number||index+1;
-        return '<button class="episode-chip'+(index===state.playback.index?' playing':'')+'" type="button" data-episode-id="'+escapeHTML(ep.id)+'" data-episode-number="'+escapeHTML(number)+'"'+(ep.playable===false?' disabled title="当前分集不可播放"':'')+'>第 '+escapeHTML(number)+' 集</button>';
+        return '<button class="episode-chip'+((index===state.playback.index||(state.playback.index<0&&index===activeIndex))?' playing':'')+'" type="button" data-episode-id="'+escapeHTML(ep.id)+'" data-episode-number="'+escapeHTML(number)+'"'+(ep.playable===false?' disabled title="当前分集不可播放"':'')+'>第 '+escapeHTML(number)+' 集</button>';
       }).join("");
       if(tabs)tabs.querySelectorAll("button").forEach((button,index)=>button.classList.toggle("active",index===page));
       const count=$("#watch-ep-count");if(count)count.textContent=(episodes||[]).length+" 集";
@@ -1546,10 +1571,23 @@
       $("#detail-dialog").classList.add("watch-mode");
       if(document.body&&document.body.classList) document.body.classList.add("in-watch-view");
       state.playback = {seriesId:id,seriesTitle:title,seriesCover:cover,seriesArtworkDataURL:"",episodes:episodes,index:-1,quality:"best",speed:1,requestId:0,temporaryBoost:false};
+      const explicitEpisodeIndex = requestedEpisode > 0 ? episodes.findIndex((ep,index) =>
+        ep && ep.playable !== false && ep.id && Number(ep.number || index + 1) === requestedEpisode
+      ) : -1;
+      const savedEpisodeNumber = requestedEpisode > 0 ? requestedEpisode : getLastEpisode(id);
+      let initialIndex = savedEpisodeNumber > 0 ? episodes.findIndex((ep,index) =>
+        ep && ep.playable !== false && ep.id && Number(ep.number || index + 1) === savedEpisodeNumber
+      ) : -1;
+      if (initialIndex < 0) initialIndex = findPlayableEpisode(-1, 1);
+      const initialEpisode = initialIndex >= 0 ? episodes[initialIndex] : null;
+      const initialProgress = initialEpisode ? getSavedProgress(id, initialEpisode.id) : 0;
       body.innerHTML =
         '<div class="watch-page">' +
-          '<header class="watch-topbar"><div class="watch-topbar-title"><h2 id="watch-title">' + escapeHTML(title) + '</h2>' +
+          '<header class="watch-topbar">' +
+          '<button id="watch-back" class="subtle-button" type="button">← 返回片库</button>' +
+          '<div class="watch-topbar-title"><h2 id="watch-title">' + escapeHTML(title) + '</h2>' +
           '<span id="watch-subtitle" class="detail-meta">' + escapeHTML((series.right_text || series.subtitles || "贝小果片库") + " · " + episodes.length + " 集") + '</span></div>' +
+          '<button id="watch-debug-button" class="player-action"' + (debugState.enabled ? "" : " hidden") + ' type="button">Debug</button>' +
           '<button id="favorite-toggle" class="player-action watch-favorite" type="button">' + (fav ? "♥ 已收藏" : "♡ 收藏") + '</button></header>' +
           '<div class="watch-layout">' +
             '<section class="watch-stage-col">' +
@@ -1594,6 +1632,8 @@
         }, {once:true});
       }
       if (hasMultiSeason) loadSeasonChoices(id, detailRequestID);
+      $("#watch-back").addEventListener("click", () => $("#detail-dialog").close());
+      $("#watch-debug-button").addEventListener("click", () => openDebugDrawer("playback"));
       $("#favorite-toggle").addEventListener("click", () => toggleFavorite(normalize(series)));
       body.querySelector(".episode-grid").addEventListener("click", (event) => {
         const button = event.target.closest(".episode-chip");
@@ -1601,12 +1641,22 @@
         const index = episodes.findIndex((ep) => String(ep.id) === button.dataset.episodeId);
         if (index >= 0) playEpisodeAt(index);
       });
-      $("#player-idle-overlay").addEventListener("click", () => {
-        const first = findPlayableEpisode(-1, 1);
+      const idleOverlay = $("#player-idle-overlay");
+      if (idleOverlay && initialEpisode) {
+        const epNumber = initialEpisode.number || initialIndex + 1;
+        if (initialProgress > 5) {
+          const mins = Math.floor(initialProgress / 60);
+          const secs = String(Math.floor(initialProgress % 60)).padStart(2, "0");
+          idleOverlay.textContent = "▶ 继续播放 第 " + epNumber + " 集（" + mins + ":" + secs + "）";
+        } else {
+          idleOverlay.textContent = "▶ 开始播放 第 " + epNumber + " 集";
+        }
+      }
+      idleOverlay.addEventListener("click", () => {
         if (state.playback.index >= 0) startPlayback(state.playback.index, state.playback.quality, 0);
-        else if (first >= 0) playEpisodeAt(first);
+        else if (initialIndex >= 0) playEpisodeAt(initialIndex, initialProgress > 5 ? initialProgress : 0);
       });
-      renderEpisodeRanges(episodes, -1);
+      renderEpisodeRanges(episodes, initialIndex);
       $("#player-close").addEventListener("click", async () => {
         const panel = $("#playback-panel");
         const video = $("#web-player");
@@ -1619,13 +1669,11 @@
           setPlayerWebFullscreen(false);
           return;
         }
-        stopPlayback();
-        panel.hidden = true;
+        $("#detail-dialog").close();
       });
       $("#player-prev").addEventListener("click", () => changeEpisode(-1));
       $("#player-next").addEventListener("click", () => changeEpisode(1));
       $("#player-cast").addEventListener("click", openCastPicker);
-      bindHoldToAccelerate($("#player-hold-speed"));
       bindHoldToAccelerate($("#pip-hold-speed"));
       $("#player-pip").addEventListener("click", togglePictureInPicture);
       syncPictureInPictureButton();
@@ -1666,6 +1714,15 @@
         endTemporaryBoost();
         setPlaybackActivity(false);
         setMediaSessionPlaybackState("paused");
+        if (state.playback.index >= 0) {
+          const next = findPlayableEpisode(state.playback.index, 1);
+          if (next >= 0) {
+            showToast("本集播放完毕，自动播放下一集");
+            playEpisodeAt(next);
+          } else {
+            $("#playback-status").textContent = "本剧已播放完毕";
+          }
+        }
       });
       video.addEventListener("error", () => {
         endTemporaryBoost();
@@ -1686,17 +1743,7 @@
       video.addEventListener("enterpictureinpicture", () => { syncPictureInPictureButton(); syncPictureInPictureHoldButton(); });
       video.addEventListener("leavepictureinpicture", () => { endTemporaryBoost(); syncPictureInPictureButton(); syncPictureInPictureHoldButton(); });
       video.addEventListener("webkitpresentationmodechanged", () => { syncPictureInPictureButton(); syncPictureInPictureHoldButton(); });
-      video.addEventListener("ended", () => {
-        if (state.playback.index >= 0) {
-          const next = findPlayableEpisode(state.playback.index, 1);
-          if (next >= 0) {
-            showToast("本集播放完毕，自动播放下一集");
-            playEpisodeAt(next);
-          } else {
-            $("#playback-status").textContent = "本剧已播放完毕";
-          }
-        }
-      });
+
       let touchStart = null;
       let touchMoved = false;
       let touchBoosted = false;
@@ -1760,6 +1807,9 @@
       fullscreenVideo.addEventListener("webkitendfullscreen", syncSystemFullscreenButton);
       $("#player-fullscreen").addEventListener("click", togglePlayerSystemFullscreen);
       syncSystemFullscreenButton();
+      if (explicitEpisodeIndex >= 0 && initialIndex === explicitEpisodeIndex) {
+        playEpisodeAt(initialIndex, initialProgress > 5 ? initialProgress : 0);
+      }
     } catch (error) {
       if (detailRequestID !== state.detailRequestId) return;
       body.innerHTML = '<div class="empty-state">' + escapeHTML(error.message || "详情载入失败") +
@@ -2163,6 +2213,9 @@
       watchHistoryEntry=false;
     }
     window.requestAnimationFrame(()=>window.scrollTo({top:browseScrollY||0,behavior:"auto"}));
+    if(state.hasMore && state.items.length < INITIAL_PRELOAD_TARGET) {
+      scheduleAutoLoad(state.view, state.activeViewKey, 200);
+    }
   });
   window.addEventListener("popstate",()=>{
     const route=parseWatchRoute();
@@ -2214,8 +2267,10 @@
       : "已选择 N1 兼容代理路线；下一集起生效");
   });
   $("#settings-button").addEventListener("click", openSettings);
-  $("#debug-toggle-button").addEventListener("click",()=>{if($("#debug-drawer").hidden)openDebugDrawer(debugState.tab);else $("#debug-drawer").hidden=true;});
-  $("#debug-close").addEventListener("click",()=>{$("#debug-drawer").hidden=true;});
+  $("#debug-toggle-button").addEventListener("click",()=>{const drawer=$("#debug-drawer");if(drawer.open)closeDebugDrawer();else openDebugDrawer(debugState.tab);});
+  $("#debug-close").addEventListener("click",closeDebugDrawer);
+  $("#debug-drawer").addEventListener("close",()=>{$("#debug-drawer").hidden=true;});
+  $("#debug-drawer").addEventListener("click",(event)=>{if(event.target===$("#debug-drawer"))closeDebugDrawer();});
   $("#debug-refresh").addEventListener("click",()=>{void renderDebugPanel();});
   $("#debug-copy").addEventListener("click",()=>{void copyDebugReport();});
   $("#debug-export-txt").addEventListener("click",()=>exportDebugReport(false));

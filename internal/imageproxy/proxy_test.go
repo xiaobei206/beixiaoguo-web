@@ -278,6 +278,9 @@ func TestServeHTTPUsesOfficialJPEGVariant(t *testing.T) {
 func TestServeHTTPDoesNotReturnUndecodableHEIC(t *testing.T) {
 	source := "https://p3-fqnovelpic.byteimg.com/novel-pic/cover.heic~tplv-existing.heic?signature=one"
 	p := New()
+	p.heicConverter = func(context.Context, []byte) ([]byte, error) {
+		return nil, errors.New("conversion intentionally disabled in this test")
+	}
 	tokenURL := p.Register(source)
 	if tokenURL == "" {
 		t.Fatal("Register rejected eligible image URL")
@@ -306,10 +309,11 @@ func TestServeHTTPDoesNotReturnUndecodableHEIC(t *testing.T) {
 	if got := rec.Header().Get("X-BXG-Image-Error"); got != "UNSUPPORTED_FORMAT" {
 		t.Fatalf("X-BXG-Image-Error=%q, want UNSUPPORTED_FORMAT", got)
 	}
-	if len(requested) != 5 ||
+	if len(requested) != 6 ||
 		!strings.Contains(requested[0], "p3-novel.byteimg.com") ||
-		!strings.Contains(requested[len(requested)-1], "p3-fqnovelpic.byteimg.com") {
-		t.Fatalf("expected official rendition, alternate variants, then original fallback; got %v", requested)
+		!strings.Contains(requested[4], "p3-fqnovelpic.byteimg.com") ||
+		!strings.Contains(requested[5], "p6-novel.byteimg.com") {
+		t.Fatalf("expected official rendition, alternates, original fallback, then secondary rescue host; got %v", requested)
 	}
 	if rec.Body.String() == string(originalBytes) {
 		t.Fatal("raw HEIC bytes must not be reported as a successful browser image")
@@ -442,6 +446,106 @@ func TestBrowserDecodableImageDataRejectsMislabeledHEIC(t *testing.T) {
 	body := []byte("0000ftypheic")
 	if isBrowserDecodableImageData(body, "image/jpeg") {
 		t.Fatal("HEIC file signature must not be trusted when MIME incorrectly says image/jpeg")
+	}
+}
+
+func TestOfficialJPEGVariantSupportsSuffixlessHEICRescue(t *testing.T) {
+	raw := "https://p3-reading-sign.fqnovelpic.com/novel-pic/2026/cover~tplv-w640.image?x-signature=secret"
+	got, ok := officialJPEGVariantForHost(raw, "p6-novel.byteimg.com", true)
+	if !ok {
+		t.Fatal("expected suffix-independent HEIC rescue candidate")
+	}
+	u, err := url.Parse(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Host != "p6-novel.byteimg.com" {
+		t.Fatalf("host=%q, want secondary official host", u.Host)
+	}
+	if u.RawQuery != "" || strings.Contains(got, "secret") {
+		t.Fatalf("rescue URL leaked original signature: %q", got)
+	}
+	if u.Path != "/novel-pic/2026/cover~tplv-shrink:640:0.image" {
+		t.Fatalf("path=%q", u.Path)
+	}
+}
+
+func TestServeHTTPRecoversSuffixlessHEICFromSecondaryCDN(t *testing.T) {
+	source := "https://p3-reading-sign.fqnovelpic.com/novel-pic/2026/cover~tplv-w640.image?x-signature=secret"
+	p := New()
+	p.validate = func(*url.URL) error { return nil }
+	p.heicConverter = func(context.Context, []byte) ([]byte, error) {
+		return nil, errors.New("converter should not be reached when CDN rescue works")
+	}
+	tokenURL := p.Register(source)
+	token := strings.TrimPrefix(tokenURL, "/api/v1/images/")
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9, 0x01}
+	var requested []string
+	p.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requested = append(requested, req.URL.String())
+		switch req.URL.Host {
+		case "p3-reading-sign.fqnovelpic.com":
+			return imageResponse(req, http.StatusOK, "image/heic", []byte("0000ftypheic")), nil
+		case "p3-novel.byteimg.com":
+			return imageResponse(req, http.StatusForbidden, "text/plain", []byte("signed rendition unavailable")), nil
+		case "p6-novel.byteimg.com":
+			return imageResponse(req, http.StatusOK, "image/jpeg", jpeg), nil
+		default:
+			return imageResponse(req, http.StatusNotFound, "text/plain", []byte("not found")), nil
+		}
+	})}
+
+	req := httptest.NewRequest(http.MethodGet, tokenURL, nil)
+	req.SetPathValue("token", token)
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("status=%d type=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	if !bytes.Equal(rec.Body.Bytes(), jpeg) {
+		t.Fatalf("body=%v, want JPEG %v", rec.Body.Bytes(), jpeg)
+	}
+	if len(requested) != 3 || !strings.Contains(requested[1], "p3-novel.byteimg.com") ||
+		!strings.Contains(requested[2], "p6-novel.byteimg.com") {
+		t.Fatalf("requests=%v, want original then p3 and p6 rendition attempts", requested)
+	}
+}
+
+func TestServeHTTPUsesOptionalHEICConverterAfterRenditionsFail(t *testing.T) {
+	source := "https://p3-reading-sign.fqnovelpic.com/novel-pic/2026/cover~tplv-w640.image?x-signature=secret"
+	p := New()
+	p.validate = func(*url.URL) error { return nil }
+	p.heicConverter = func(_ context.Context, input []byte) ([]byte, error) {
+		if string(input) != "0000ftypheic" {
+			t.Fatalf("converter input=%q, want original HEIC body", input)
+		}
+		return []byte{0xff, 0xd8, 0xff, 0xd9, 0x01}, nil
+	}
+	tokenURL := p.Register(source)
+	token := strings.TrimPrefix(tokenURL, "/api/v1/images/")
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9, 0x01}
+	p.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "p3-reading-sign.fqnovelpic.com" {
+			return imageResponse(req, http.StatusOK, "image/heic", []byte("0000ftypheic")), nil
+		}
+		return imageResponse(req, http.StatusForbidden, "text/plain", []byte("rendition unavailable")), nil
+	})}
+	req := httptest.NewRequest(http.MethodGet, tokenURL, nil)
+	req.SetPathValue("token", token)
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" ||
+		!bytes.Equal(rec.Body.Bytes(), jpeg) {
+		t.Fatalf("status=%d type=%q body=%v", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Bytes())
+	}
+}
+
+func TestBrowserDecodableImageRejectsAVIFForLegacyBrowserCompatibility(t *testing.T) {
+	if isBrowserDecodableImage("image/avif") {
+		t.Fatal("AVIF must not be returned from the shared cache to older browsers")
+	}
+	if isBrowserDecodableImageData([]byte("0000ftypavif"), "image/jpeg") {
+		t.Fatal("AVIF file signature must not be accepted under a misleading JPEG MIME type")
 	}
 }
 

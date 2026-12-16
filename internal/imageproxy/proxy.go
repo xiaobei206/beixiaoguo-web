@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,7 @@ type Proxy struct {
 	disk        *diskCache
 	fetchSlots  chan struct{}
 	prefetchSlots chan struct{}
+	heicConverter func(context.Context, []byte) ([]byte, error)
 	fetchQueue  chan struct{}
 	mu          sync.Mutex
 	byToken     map[string]*entry
@@ -107,6 +109,7 @@ func New(loggers ...*log.Logger) *Proxy {
 		disk:       disk,
 		fetchSlots:    make(chan struct{}, imageFetchConcurrency),
 		prefetchSlots: make(chan struct{}, imagePrefetchConcurrency),
+		heicConverter: convertHEICToJPEG,
 		fetchQueue: make(chan struct{}, imageFetchQueueCapacity),
 		byToken:    make(map[string]*entry),
 		ramLimitBytes: defaultImageRAMBytes,
@@ -139,6 +142,7 @@ type ImageDiagnostic struct {
 	Status      int       `json:"status"`
 	Stage       string    `json:"stage"`
 	SourceHost  string    `json:"source_host,omitempty"`
+	PathHint    string    `json:"path_hint,omitempty"`
 	ContentType string    `json:"content_type,omitempty"`
 	Bytes       int       `json:"bytes"`
 	DurationMS  int64     `json:"duration_ms"`
@@ -296,11 +300,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	capture := &imageDiagnosticResponseWriter{ResponseWriter:w, status:http.StatusOK}
 	w = capture
-	stage, sourceHost, errorCode := "token-lookup", "", ""
+	stage, sourceHost, pathHint, errorCode := "token-lookup", "", "", ""
 	defer func() {
 		p.recordDiagnostic(ImageDiagnostic{
 			At: time.Now(), Method:r.Method, Path:"/api/v1/images/:token",
-			Status:capture.status, Stage:stage, SourceHost:sourceHost,
+			Status:capture.status, Stage:stage, SourceHost:sourceHost, PathHint:pathHint,
 			ContentType:capture.Header().Get("Content-Type"), Bytes:capture.bytes,
 			DurationMS:time.Since(started).Milliseconds(), Error:errorCode,
 		})
@@ -342,7 +346,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body, contentType, etag = nil, "", ""
 	}
 	source := item.sourceURL
-	if parsed, err := url.Parse(source); err == nil { sourceHost = parsed.Hostname() }
+	if parsed, err := url.Parse(source); err == nil {
+		sourceHost = parsed.Hostname()
+		pathHint = summarizePathHint(source)
+	}
 	p.mu.Unlock()
 	if fresh {
 		stage = "ram-hit"
@@ -399,10 +406,10 @@ func writeImageResponse(w http.ResponseWriter, r *http.Request, body []byte, con
 }
 
 
-// officialJPEGVariant returns the browser-compatible JPEG rendition published by
-// the official image CDN for eligible Red Fruit HEIC covers. It is deliberately
-// limited to the known CDN domains and /novel-pic/ object path.
-func officialJPEGVariant(raw string) (string, bool) {
+// officialJPEGVariantForHost returns a browser-compatible JPEG rendition from
+// a known Red Fruit image CDN. When forceAnyExt is true it is only called after
+// the original response has independently been identified as HEIC/HEIF.
+func officialJPEGVariantForHost(raw, targetHost string, forceAnyExt bool) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return "", false
@@ -412,25 +419,32 @@ func officialJPEGVariant(raw string) (string, bool) {
 		strings.HasSuffix(host, ".fqnovelpic.com") ||
 		host == "byteimg.com" ||
 		strings.HasSuffix(host, ".byteimg.com")
-	path := u.Path
-	if !knownCDN ||
-		!strings.HasPrefix(path, "/novel-pic/") ||
-		!strings.Contains(path, "~") ||
-		!strings.HasSuffix(strings.ToLower(path), ".heic") {
+	targetHost = strings.ToLower(strings.TrimSpace(targetHost))
+	if !knownCDN || !strings.HasPrefix(u.Path, "/novel-pic/") ||
+		(targetHost != "p3-novel.byteimg.com" && targetHost != "p6-novel.byteimg.com") {
+		return "", false
+	}
+	lowerPath := strings.ToLower(u.Path)
+	if !forceAnyExt && (!strings.Contains(u.Path, "~") ||
+		(!strings.HasSuffix(lowerPath, ".heic") && !strings.HasSuffix(lowerPath, ".heif"))) {
 		return "", false
 	}
 
-	// The CDN variant changes the representation, not the underlying image
-	// object. Do not carry the original signature/query into the rendition URL.
-	basePath := strings.SplitN(path, "~", 2)[0]
+	// CDN image renditions use a transformation suffix on the canonical
+	// object path. Do not forward the source signature/query to another host.
+	basePath := strings.SplitN(u.Path, "~", 2)[0]
 	u.Scheme = "https"
-	u.Host = "p3-novel.byteimg.com"
+	u.Host = targetHost
 	u.Path = basePath + "~tplv-shrink:640:0.image"
 	u.RawPath = ""
 	u.RawQuery = ""
 	u.ForceQuery = false
 	u.Fragment = ""
 	return u.String(), true
+}
+
+func officialJPEGVariant(raw string) (string, bool) {
+	return officialJPEGVariantForHost(raw, "p3-novel.byteimg.com", false)
 }
 
 func browserImageVariantCandidates(raw string) []string {
@@ -465,7 +479,7 @@ func browserImageVariantCandidates(raw string) []string {
 		return candidates
 	}
 	ext := lowerPath[extIndex:]
-	if ext != ".heic" && ext != ".heif" {
+	if ext != ".heic" && ext != ".heif" && ext != ".avif" {
 		return candidates
 	}
 	// Keep the original signed query for CDNs that authorize each rendition URL.
@@ -488,7 +502,8 @@ func isBrowserDecodableImage(contentType string) bool {
 		return false
 	}
 	return contentType != "image/heic" && contentType != "image/heif" &&
-		contentType != "image/heic-sequence" && contentType != "image/heif-sequence"
+		contentType != "image/heic-sequence" && contentType != "image/heif-sequence" &&
+		contentType != "image/avif" && contentType != "image/avif-sequence"
 }
 
 // isBrowserDecodableImageData validates both the declared MIME type and the
@@ -499,13 +514,139 @@ func isBrowserDecodableImageData(body []byte, contentType string) bool {
 		return false
 	}
 	switch sniffImageMIME(body) {
-	case "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence":
+	case "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence",
+		"image/avif", "image/avif-sequence":
 		return false
 	default:
 		return true
 	}
 }
 
+
+
+// isHEICImage determines whether the upstream body is HEIC/HEIF even when its
+// URL suffix or declared Content-Type does not identify the format.
+func isHEICImage(body []byte, contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err == nil {
+		contentType = mediaType
+	}
+	contentType = strings.ToLower(strings.TrimSpace(contentType))
+	if contentType == "image/heic" || contentType == "image/heif" ||
+		contentType == "image/heic-sequence" || contentType == "image/heif-sequence" {
+		return true
+	}
+	switch sniffImageMIME(body) {
+	case "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence":
+		return true
+	default:
+		return false
+	}
+}
+
+// summarizePathHint retains only a broad path shape for troubleshooting. It
+// deliberately excludes object names, nested identifiers, and query signatures.
+func summarizePathHint(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Path == "" {
+		return ""
+	}
+	trimmed := strings.Trim(u.Path, "/")
+	if trimmed == "" {
+		return ""
+	}
+	first := strings.SplitN(trimmed, "/", 2)[0]
+	if first == "" {
+		first = "root"
+	}
+	ext := ""
+	base := strings.ToLower(u.Path)
+	if dot := strings.LastIndex(base, "."); dot >= 0 && len(base)-dot <= 8 {
+		ext = base[dot:]
+	}
+	if strings.Contains(u.Path, "~") {
+		return "/" + first + "/*~*" + ext
+	}
+	return "/" + first + "/*" + ext
+}
+
+var heicConvertSlots = make(chan struct{}, 2)
+
+type boundedImageBuffer struct {
+	buffer   bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func (b *boundedImageBuffer) Write(data []byte) (int, error) {
+	available := b.limit - b.buffer.Len()
+	if available <= 0 {
+		b.overflow = b.overflow || len(data) > 0
+		return len(data), nil
+	}
+	if len(data) > available {
+		_, _ = b.buffer.Write(data[:available])
+		b.overflow = true
+		return len(data), nil
+	}
+	_, err := b.buffer.Write(data)
+	return len(data), err
+}
+
+// convertHEICToJPEG is an optional last-resort path for N1 hosts with ffmpeg.
+// It keeps concurrency and output memory bounded, writes the temporary source
+// to the system temp directory (RAM-backed on the usual OpenWrt /tmp), and
+// returns only the converted JPEG bytes for the normal image cache.
+func convertHEICToJPEG(ctx context.Context, heicBytes []byte) ([]byte, error) {
+	if len(heicBytes) == 0 || len(heicBytes) > maxImageBytes {
+		return nil, fmt.Errorf("HEIC input size is invalid")
+	}
+	ffmpegBin := strings.TrimSpace(os.Getenv("BEIXIAOGUO_FFMPEG_BIN"))
+	if ffmpegBin == "" {
+		var err error
+		ffmpegBin, err = exec.LookPath("ffmpeg")
+		if err != nil {
+			return nil, err
+		}
+	}
+	select {
+	case heicConvertSlots <- struct{}{}:
+		defer func() { <-heicConvertSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	tmp, err := os.CreateTemp("", "bxg-heic-*.heic")
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(heicBytes); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+
+	convCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(convCtx, ffmpegBin,
+		"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-i", tmpPath, "-frames:v", "1", "-an", "-sn", "-dn",
+		"-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1",
+	)
+	out := &boundedImageBuffer{limit: maxImageBytes}
+	cmd.Stdout = out
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	if out.overflow || !hasJPEGSignature(out.buffer.Bytes()) {
+		return nil, fmt.Errorf("ffmpeg did not produce a bounded valid JPEG")
+	}
+	return append([]byte(nil), out.buffer.Bytes()...), nil
+}
 
 var errImageQueueFull = errors.New("image proxy request queue is full")
 
@@ -520,8 +661,7 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 			p.mu.Unlock()
 			return body, contentType, etag, nil
 		}
-		// Invalidate incompatible entries written by old builds. The persistent
-		// cache is checked independently below so a good disk rendition survives.
+		// Invalidate incompatible entries written by old builds.
 		p.cacheBytes -= int64(len(item.body))
 		if p.cacheBytes < 0 {
 			p.cacheBytes = 0
@@ -534,8 +674,8 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 	raw = item.sourceURL
 	p.mu.Unlock()
 
-	// RAM entries are evicted after the configured idle period. The persistent
-	// image cache may still contain this source, so consult disk before the CDN.
+	// A persistent entry may have been written by an older version; load()
+	// automatically removes HEIC/HEIF/AVIF data before the source is requested.
 	if p.disk != nil {
 		if body, contentType, ok := p.disk.load(item.sourceKey); ok {
 			etag := p.cacheRAM(item, body, contentType)
@@ -549,10 +689,12 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 	}
 
 	officialURL, hasOfficialURL := officialJPEGVariant(raw)
+	attemptedVariants := make(map[string]struct{}, 5)
 	for _, variantURL := range browserImageVariantCandidates(raw) {
+		attemptedVariants[variantURL] = struct{}{}
 		requireJPEG := hasOfficialURL && variantURL == officialURL
 		body, contentType, variantErr := p.fetchSource(ctx, raw, variantURL, requireJPEG)
-		if variantErr == nil && isBrowserDecodableImage(contentType) {
+		if variantErr == nil && isBrowserDecodableImageData(body, contentType) {
 			return p.cacheFetched(item, body, contentType)
 		}
 		if variantErr == nil {
@@ -564,17 +706,58 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 		if errors.Is(variantErr, errImageQueueFull) {
 			return nil, "", "", variantErr
 		}
-		p.logger.Printf("image proxy rendition failed source_host=%q error=%q", sourceURL.Hostname(), variantErr.Error())
+		p.logger.Printf("image proxy rendition failed source_host=%q error_type=%T", sourceURL.Hostname(), variantErr)
 	}
 
 	body, contentType, err := p.fetchSource(ctx, raw, raw, false)
 	if err != nil {
 		return nil, "", "", err
 	}
-	if !isBrowserDecodableImage(contentType) {
-		return nil, "", "", fmt.Errorf("cover image format is not browser-compatible and no compatible rendition was available")
+	if isBrowserDecodableImageData(body, contentType) {
+		return p.cacheFetched(item, body, contentType)
 	}
-	return p.cacheFetched(item, body, contentType)
+
+	if isHEICImage(body, contentType) {
+		// Some signed CDN URLs end in ".image" (or have no extension), so the
+		// initial suffix-based candidates cannot know to request a JPEG rendition.
+		// Only after the bytes are confirmed HEIC/HEIF do we try these two known
+		// official hosts, and we never forward the original query signature.
+		for _, targetHost := range []string{"p3-novel.byteimg.com", "p6-novel.byteimg.com"} {
+			rescueURL, ok := officialJPEGVariantForHost(raw, targetHost, true)
+			if !ok {
+				continue
+			}
+			if _, tried := attemptedVariants[rescueURL]; tried {
+				continue
+			}
+			attemptedVariants[rescueURL] = struct{}{}
+			rescueBody, rescueType, rescueErr := p.fetchSource(ctx, raw, rescueURL, true)
+			if rescueErr == nil && isBrowserDecodableImageData(rescueBody, rescueType) {
+				p.logger.Printf("image proxy recovered HEIC cover as JPEG source_host=%q rendition_host=%q bytes=%d",
+					sourceURL.Hostname(), targetHost, len(rescueBody))
+				return p.cacheFetched(item, rescueBody, rescueType)
+			}
+			if rescueErr != nil {
+				p.logger.Printf("image proxy HEIC rendition failed source_host=%q rendition_host=%q error_type=%T",
+					sourceURL.Hostname(), targetHost, rescueErr)
+			}
+		}
+		converter := p.heicConverter
+		if converter == nil {
+			converter = convertHEICToJPEG
+		}
+		if jpegBytes, convertErr := converter(ctx, body); convertErr == nil &&
+			hasJPEGSignature(jpegBytes) && isBrowserDecodableImageData(jpegBytes, "image/jpeg") {
+			p.logger.Printf("image proxy transcoded HEIC to JPEG source_host=%q bytes=%d->%d",
+				sourceURL.Hostname(), len(body), len(jpegBytes))
+			return p.cacheFetched(item, jpegBytes, "image/jpeg")
+		}
+		return nil, "", "", fmt.Errorf("cover image format is not browser-compatible (%s, path=%s) and no compatible rendition was available",
+			contentType, summarizePathHint(raw))
+	}
+
+	return nil, "", "", fmt.Errorf("cover image format is not browser-compatible (%s, path=%s)",
+		contentType, summarizePathHint(raw))
 }
 
 func (p *Proxy) acquireFetchSlot(ctx context.Context) (func(), error) {
@@ -612,7 +795,7 @@ func (p *Proxy) fetchSource(ctx context.Context, sourceRaw, requestRaw string, r
 	if err != nil {
 		return nil, "", err
 	}
-	req.Header.Set("Accept", "image/jpeg,image/png,image/webp;q=0.95,image/avif;q=0.85,*/*;q=0.2")
+	req.Header.Set("Accept", "image/jpeg,image/png,image/webp;q=0.95,*/*;q=0.1")
 	req.Header.Set("User-Agent", "Beixiaoguo/image-proxy")
 
 	resp, err := p.client.Do(req)
@@ -643,13 +826,9 @@ func (p *Proxy) fetchSource(ctx context.Context, sourceRaw, requestRaw string, r
 		// The file signature is authoritative for this known JPEG endpoint.
 		contentType = "image/jpeg"
 	} else {
-		lowerContentType := strings.ToLower(contentType)
 		sniffed := sniffImageMIME(body)
-		if sniffed != "" && (contentType == "" ||
-			strings.EqualFold(contentType, "application/octet-stream") ||
-			strings.Contains(lowerContentType, "heic") ||
-			strings.Contains(lowerContentType, "heif") ||
-			!strings.HasPrefix(lowerContentType, "image/")) {
+		if sniffed != "" && !strings.EqualFold(contentType, sniffed) {
+			// File signature wins over a misleading or stale upstream MIME header.
 			contentType = sniffed
 		} else if contentType == "" || strings.EqualFold(contentType, "application/octet-stream") {
 			contentType = http.DetectContentType(body)
@@ -714,6 +893,9 @@ func (p *Proxy) cacheRAM(item *entry, body []byte, contentType string) string {
 }
 
 func (p *Proxy) cacheFetched(item *entry, body []byte, contentType string) ([]byte, string, string, error) {
+	if !isBrowserDecodableImageData(body, contentType) {
+		return nil, "", "", fmt.Errorf("refusing to cache a browser-incompatible image")
+	}
 	etag := p.cacheRAM(item, body, contentType)
 	if p.disk != nil {
 		if err := p.disk.store(item.sourceKey, contentType, body); err != nil {

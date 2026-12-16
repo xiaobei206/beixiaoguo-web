@@ -785,6 +785,7 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
   const prefetchNextGop = (index, expectedGeneration) => {
     if (!active || stopped || fatal || (signal && signal.aborted) ||
         expectedGeneration !== generation || index >= gops.length) return;
+    if (appended.has(index) && isGopBuffered(gops[index])) return;
     if (prefetchedGop && prefetchedGop.index === index && prefetchedGop.generation === expectedGeneration) return;
     // Only one speculative GOP is retained; its build is queued behind the
     // current WASM operation and overlaps only with native MSE appending.

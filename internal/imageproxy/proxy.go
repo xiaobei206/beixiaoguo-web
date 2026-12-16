@@ -30,6 +30,7 @@ const (
 	defaultImageRAMBytes     = int64(224 << 20)
 	defaultImageRAMIdle      = 7 * 24 * time.Hour
 	entryLifetime            = 45 * 24 * time.Hour
+	failedImageCacheTTL       = 60 * time.Second
 	defaultDiskCacheBytes    = int64(4 << 30)
 	imageFetchConcurrency    = 8
 	imagePrefetchConcurrency  = 4
@@ -74,6 +75,8 @@ type entry struct {
 	etag string
 	cachedAt time.Time
 	lastUsed time.Time
+	failedUntil time.Time
+	failedErr error
 }
 
 func New(loggers ...*log.Logger) *Proxy {
@@ -231,6 +234,10 @@ func (p *Proxy) Register(raw string) string {
 	p.pruneRAMLocked(now, false)
 	if token:=p.bySource[sourceKey]; token!="" {
 		if old:=p.byToken[token]; old!=nil {
+			if old.sourceURL != raw {
+				old.failedUntil = time.Time{}
+				old.failedErr = nil
+			}
 			old.sourceURL=raw
 			old.expiresAt=now.Add(entryLifetime)
 			old.lastUsed=now
@@ -697,11 +704,9 @@ func availableHEICConverters() []HEICConverterInfo {
 // DetectHEICConverter reports an executable candidate. Presence alone does not
 // prove that a minimized build includes HEVC/HEIF decoding support.
 func DetectHEICConverter() HEICConverterInfo {
-	converters := availableHEICConverters()
-	if len(converters) == 0 {
-		return HEICConverterInfo{}
-	}
-	return converters[0]
+	// HEIC decoding is bundled into the static executable. External tools are
+	// optional fallbacks for unusual or currently unsupported HEIC profiles.
+	return HEICConverterInfo{Available: true, Tool: "builtin-go-h265", Path: "embedded"}
 }
 
 func runHEICConverter(ctx context.Context, converter HEICConverterInfo, inputPath string) ([]byte, error) {
@@ -769,15 +774,39 @@ func convertHEICToJPEG(ctx context.Context, heicBytes []byte) ([]byte, error) {
 	if len(heicBytes) == 0 || len(heicBytes) > maxImageBytes {
 		return nil, fmt.Errorf("HEIC input size is invalid")
 	}
-	converters := availableHEICConverters()
-	if len(converters) == 0 {
-		return nil, fmt.Errorf("no HEIC converter executable found (heif-convert, ffmpeg, magick, convert)")
-	}
 	select {
 	case heicConvertSlots <- struct{}{}:
 		defer func() { <-heicConvertSlots }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+
+	// Keep both the pure-Go decoder and any external fallback inside the same
+	// bounded conversion budget. The built-in decoder is the normal path.
+	convCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	jpegBytes, builtinErr := decodeHEICToJPEGBuiltin(convCtx, heicBytes)
+	if builtinErr == nil {
+		return jpegBytes, nil
+	}
+	if convCtx.Err() != nil {
+		return nil, fmt.Errorf("built-in HEIC decoder failed: %v; conversion budget ended: %w", builtinErr, convCtx.Err())
+	}
+
+	externalBytes, externalErr := convertHEICExternal(convCtx, heicBytes)
+	if externalErr == nil {
+		return externalBytes, nil
+	}
+	return nil, fmt.Errorf("built-in HEIC decoder failed: %v; external fallback failed: %w", builtinErr, externalErr)
+}
+
+// convertHEICExternal is a compatibility fallback for HEIC variants not yet
+// handled by the embedded decoder. The caller already owns a conversion slot
+// and supplies a bounded context.
+func convertHEICExternal(ctx context.Context, heicBytes []byte) ([]byte, error) {
+	converters := availableHEICConverters()
+	if len(converters) == 0 {
+		return nil, fmt.Errorf("no HEIC converter executable found (heif-convert, ffmpeg, magick, convert)")
 	}
 	tmp, err := os.CreateTemp("", "bxg-heic-*.heic")
 	if err != nil {
@@ -793,16 +822,14 @@ func convertHEICToJPEG(ctx context.Context, heicBytes []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	convCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
 	failures := make([]string, 0, len(converters))
 	for _, converter := range converters {
-		jpegBytes, conversionErr := runHEICConverter(convCtx, converter, inputPath)
+		jpegBytes, conversionErr := runHEICConverter(ctx, converter, inputPath)
 		if conversionErr == nil {
 			return jpegBytes, nil
 		}
 		failures = append(failures, converter.Tool+": "+conversionErr.Error())
-		if convCtx.Err() != nil {
+		if ctx.Err() != nil {
 			break
 		}
 	}
@@ -832,6 +859,15 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 		item.contentType = ""
 		item.etag = ""
 		item.cachedAt = time.Time{}
+	}
+	if item.failedErr != nil {
+		if time.Now().Before(item.failedUntil) {
+			cachedErr := item.failedErr
+			p.mu.Unlock()
+			return nil, "", "", cachedErr
+		}
+		item.failedUntil = time.Time{}
+		item.failedErr = nil
 	}
 	raw = item.sourceURL
 	p.mu.Unlock()
@@ -919,16 +955,35 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 				sourceURL.Hostname(), len(body), len(jpegBytes))
 			return p.cacheFetched(item, jpegBytes, "image/jpeg", generation)
 		}
-		if convertErr != nil {
-			return nil, "", "", fmt.Errorf("cover image format is not browser-compatible (%s, path=%s); HEIC conversion failed: %w",
-				contentType, summarizePathHint(raw), convertErr)
+		if ctx.Err() != nil {
+			return nil, "", "", ctx.Err()
 		}
-		return nil, "", "", fmt.Errorf("cover image format is not browser-compatible (%s, path=%s) and converter did not produce a valid JPEG",
-			contentType, summarizePathHint(raw))
+		var unsupportedErr error
+		if convertErr != nil {
+			unsupportedErr = fmt.Errorf("cover image format is not browser-compatible (%s, path=%s); HEIC conversion failed: %w",
+				contentType, summarizePathHint(raw), convertErr)
+		} else {
+			unsupportedErr = fmt.Errorf("cover image format is not browser-compatible (%s, path=%s) and converter did not produce a valid JPEG",
+				contentType, summarizePathHint(raw))
+		}
+		p.rememberUnsupportedImageFailure(ctx, item, generation, unsupportedErr)
+		return nil, "", "", unsupportedErr
 	}
 
 	return nil, "", "", fmt.Errorf("cover image format is not browser-compatible (%s, path=%s)",
 		contentType, summarizePathHint(raw))
+}
+
+func (p *Proxy) rememberUnsupportedImageFailure(ctx context.Context, item *entry, generation uint64, err error) {
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	p.mu.Lock()
+	if p.cacheGeneration == generation {
+		item.failedUntil = time.Now().Add(failedImageCacheTTL)
+		item.failedErr = err
+	}
+	p.mu.Unlock()
 }
 
 func (p *Proxy) acquireFetchSlot(ctx context.Context) (func(), error) {
@@ -1057,6 +1112,8 @@ func (p *Proxy) cacheRAM(item *entry, body []byte, contentType string) string {
 	item.etag = etag
 	item.cachedAt = time.Now()
 	item.lastUsed = time.Now()
+	item.failedUntil = time.Time{}
+	item.failedErr = nil
 	p.cacheBytes += delta
 	p.evictLocked(item.token)
 	p.mu.Unlock()
@@ -1156,6 +1213,8 @@ func (p *Proxy) ClearRAM() ClearCacheResult {
 	p.cacheGeneration++
 	var result ClearCacheResult
 	for _, item := range p.byToken {
+		item.failedUntil = time.Time{}
+		item.failedErr = nil
 		if len(item.body) == 0 {
 			continue
 		}
@@ -1194,6 +1253,8 @@ func (p *Proxy) ClearAll() (ClearCacheResult, error) {
 	p.cacheGeneration++
 	var result ClearCacheResult
 	for _, item := range p.byToken {
+		item.failedUntil = time.Time{}
+		item.failedErr = nil
 		if len(item.body) == 0 {
 			continue
 		}

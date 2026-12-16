@@ -458,6 +458,16 @@ assert.doesNotMatch(source, /if \(touchMoved \|\| Math\.abs\(dy\) < 55/, "Moveme
 assert.doesNotMatch(source, /上滑下一集|下滑上一集|临时 2× 倍速/, "The video should not show persistent gesture instructions or a temporary speed text overlay");
 assert.ok(indexSource.includes('id="debug-mode-enabled"'), "Settings must expose the global Debug switch");
 assert.ok(indexSource.includes('id="debug-drawer"'), "The page must include the Debug report drawer");
+assert.ok(indexSource.includes('data-clear-cache="images_all"'), "Settings must expose clearing both image cache layers");
+assert.ok(indexSource.includes('data-clear-cache="api"'), "Settings must expose API cache clearing");
+assert.ok(indexSource.includes('id="preheat-stop"'), "Settings must expose stopping the active preheat run");
+assert.ok(indexSource.includes('id="settings-open-debug"'), "Settings must expose a Debug panel shortcut");
+assert.ok(indexSource.includes('id="toast" class="toast" popover="manual"'), "Toast must use the top-layer Popover when supported");
+assert.match(source, /applyDebugMode\(data\.settings\.debug_enabled,\s*false\)/, "Settings polling must not overwrite the unsaved Debug checkbox");
+assert.match(source, /void renderDebugPanel\(false\)/, "Background Debug events must not refetch the large server report each time");
+assert.ok(fs.readFileSync(new URL("../internal/api/server.go", import.meta.url), "utf8").includes('POST /api/v1/cache/clear'), "N1 must expose cache maintenance");
+assert.ok(fs.readFileSync(new URL("../internal/api/server.go", import.meta.url), "utf8").includes('POST /api/v1/preheat/stop'), "N1 must expose active preheat cancellation");
+
 assert.ok(fs.readFileSync(new URL("../internal/api/server.go", import.meta.url), "utf8").includes('GET /api/v1/debug/images'), "N1 must expose the dedicated image diagnosis API");
 assert.match(routeBSource, /bufferAheadSeconds: ROUTE_B_MOBILE \? 40 : 80/, "Route B must use the requested mobile/desktop forward buffers");
 assert.match(routeBSource, /maxSessionRangeBytes: 1024 \* 1024 \* 1024/, "Route B must enforce a 1 GiB session range budget");

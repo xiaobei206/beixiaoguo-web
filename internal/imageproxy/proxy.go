@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +48,8 @@ type Proxy struct {
 	heicConverter func(context.Context, []byte) ([]byte, error)
 	fetchQueue  chan struct{}
 	mu          sync.Mutex
+	cacheWriteMu sync.RWMutex
+	cacheGeneration uint64
 	byToken     map[string]*entry
 	bySource    map[string]string
 	cacheBytes     int64
@@ -147,6 +150,7 @@ type ImageDiagnostic struct {
 	Bytes       int       `json:"bytes"`
 	DurationMS  int64     `json:"duration_ms"`
 	Error       string    `json:"error,omitempty"`
+	Detail      string    `json:"detail,omitempty"`
 }
 
 const imageDiagnosticCapacity = 300
@@ -300,13 +304,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	capture := &imageDiagnosticResponseWriter{ResponseWriter:w, status:http.StatusOK}
 	w = capture
-	stage, sourceHost, pathHint, errorCode := "token-lookup", "", "", ""
+	stage, sourceHost, pathHint, errorCode, errorDetail := "token-lookup", "", "", "", ""
 	defer func() {
 		p.recordDiagnostic(ImageDiagnostic{
 			At: time.Now(), Method:r.Method, Path:"/api/v1/images/:token",
 			Status:capture.status, Stage:stage, SourceHost:sourceHost, PathHint:pathHint,
 			ContentType:capture.Header().Get("Content-Type"), Bytes:capture.bytes,
-			DurationMS:time.Since(started).Milliseconds(), Error:errorCode,
+			DurationMS:time.Since(started).Milliseconds(), Error:errorCode, Detail:errorDetail,
 		})
 	}()
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -371,6 +375,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					errorCode = "UNSUPPORTED_FORMAT"
 				} else { errorCode = "UPSTREAM_ERROR" }
 				stage = "fetch-failed"
+				errorDetail = sanitizeImageError(err)
 				w.Header().Set("X-BXG-Image-Error", errorCode)
 				p.logger.Printf("image proxy failed source_host=%q error_code=%q error_type=%T", sourceHost, errorCode, err)
 				http.Error(w, "cover image temporarily unavailable", status)
@@ -382,6 +387,35 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeImageResponse(w, r, body, contentType, etag)
+}
+
+// sanitizeImageError keeps useful converter/upstream details but never includes a signed URL.
+func sanitizeImageError(err error) string {
+	if err == nil {
+		return ""
+	}
+	detail := strings.Join(strings.Fields(err.Error()), " ")
+	for _, scheme := range []string{"https://", "http://"} {
+		for {
+			lower := strings.ToLower(detail)
+			start := strings.Index(lower, scheme)
+			if start < 0 {
+				break
+			}
+			end := start
+			for end < len(detail) && !strings.ContainsRune(" \t\r\n\\\"'<>", rune(detail[end])) {
+				end++
+			}
+			if end <= start {
+				break
+			}
+			detail = detail[:start] + "[upstream-url-redacted]" + detail[end:]
+		}
+	}
+	if len(detail) > 220 {
+		detail = detail[:220] + "…"
+	}
+	return detail
 }
 
 func writeImageResponse(w http.ResponseWriter, r *http.Request, body []byte, contentType, etag string) {
@@ -421,7 +455,7 @@ func officialJPEGVariantForHost(raw, targetHost string, forceAnyExt bool) (strin
 		strings.HasSuffix(host, ".byteimg.com")
 	targetHost = strings.ToLower(strings.TrimSpace(targetHost))
 	if !knownCDN || !strings.HasPrefix(u.Path, "/novel-pic/") ||
-		(targetHost != "p3-novel.byteimg.com" && targetHost != "p6-novel.byteimg.com") {
+		(targetHost != "p3-novel.byteimg.com" && targetHost != "p6-novel.byteimg.com" && targetHost != "p9-novel.byteimg.com") {
 		return "", false
 	}
 	lowerPath := strings.ToLower(u.Path)

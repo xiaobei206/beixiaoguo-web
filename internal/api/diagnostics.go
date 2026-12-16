@@ -100,6 +100,9 @@ func (s *Server) clearDebugEvents() {
 	s.diagMu.Unlock()
 }
 func (s *Server) recordHTTPDebug(r *http.Request, requestID string, started time.Time, capture *diagnosticResponseWriter) {
+	if strings.HasPrefix(r.URL.Path, "/api/v1/debug/") && capture.status < http.StatusBadRequest {
+		return
+	}
 	level := "info"
 	if capture.status >= 400 { level = "error" }
 	s.recordDebugEvent("network", "http.request", level, map[string]any{
@@ -172,6 +175,7 @@ func (s *Server) debugReport(w http.ResponseWriter, r *http.Request) {
 		imageStats = map[string]any{
 			"ram_entries":stats.RAMEntries, "ram_bytes":stats.RAMBytes, "ram_limit_bytes":stats.RAMLimitBytes,
 			"disk_entries":stats.DiskEntries, "disk_bytes":stats.DiskBytes, "disk_limit_bytes":stats.DiskLimitBytes,
+			"disk_free_bytes":stats.DiskFreeBytes, "heic_converter":stats.HEICConverter,
 			"fetch_active":stats.FetchActive, "fetch_queued":stats.FetchQueued, "fetch_queue_capacity":stats.FetchQueueCapacity,
 		}
 		imageEvents = s.images.RecentDiagnostics(limit)

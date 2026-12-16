@@ -183,6 +183,7 @@
     const el = $("#toast");
     if (!el) return;
     el.textContent = message;
+    el.dataset.toastOpen = "1";
     if (typeof el.showPopover === "function") {
       try {
         if (!el.matches(":popover-open")) el.showPopover();
@@ -192,12 +193,14 @@
       // the active dialog, where it is not hidden by the modal top layer.
       const activeDialog = document.querySelector("dialog[open]");
       if (activeDialog && el.parentElement !== activeDialog) activeDialog.appendChild(el);
+      else if (!activeDialog && el.parentElement !== document.body) document.body.appendChild(el);
       el.dataset.fallbackOpen = "1";
     }
     el.classList.add("show");
     window.clearTimeout(state.toastTimer);
     state.toastTimer = window.setTimeout(() => {
       el.classList.remove("show");
+      delete el.dataset.toastOpen;
       if (typeof el.hidePopover === "function") {
         try { el.hidePopover(); } catch (_) {}
       } else {
@@ -2070,7 +2073,7 @@
         }
         video.crossOrigin = "anonymous";
         status.textContent = "Route B 正在启动浏览器 Range/WASM 解密和双轨 MSE…";
-        const routeBModule = await import("/assets/route-b.js?v=0.1.49");
+        const routeBModule = await import("/assets/route-b.js?v=0.1.50");
         if (requestID !== playback.requestId) return;
 
         let session = null;

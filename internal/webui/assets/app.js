@@ -142,25 +142,21 @@
   }
 
   async function request(path, options) {
-    options = options || {};
-    const headers = Object.assign({"Accept":"application/json"}, options.headers || {});
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (options.signal && options.signal.aborted) {
-        const aborted = new Error("request aborted");
-        aborted.name = "AbortError";
-        throw aborted;
-      }
-      const response = await fetch(path, Object.assign({}, options, {headers}));
-      const payload = await response.json();
-      if (response.ok) return payload;
-
-      const err = payload && payload.error ? payload.error : {};
-      if (err.code === "REQUEST_QUEUE_FULL" && attempt === 0) {
-        const retryAfter = Number(response.headers.get("Retry-After")) || 2;
-        await new Promise((resolve) => window.setTimeout(resolve, Math.min(5, retryAfter) * 1000));
-        continue;
-      }
-      throw new Error(err.message || ("HTTP " + response.status));
+    options=options||{};
+    const headers=Object.assign({"Accept":"application/json"},options.headers||{}),method=String(options.method||"GET").toUpperCase();
+    for(let attempt=0;attempt<2;attempt++){
+      if(options.signal&&options.signal.aborted){const aborted=new Error("request aborted");aborted.name="AbortError";throw aborted;}
+      const started=Date.now();let response;
+      try{response=await fetch(path,Object.assign({},options,{headers}));}
+      catch(e){recordDebugEvent("network.fetch-failed","error",{method,path:debugPath(path),duration_ms:Date.now()-started,error:String(e&&e.message||e)},"network");throw e;}
+      let payload;
+      try{payload=await response.json();}
+      catch(e){recordDebugEvent("network.invalid-json","error",{method,path:debugPath(path),status:response.status,error:String(e&&e.message||e)},"network");throw new Error("服务端返回无效 JSON（HTTP "+response.status+"）");}
+      recordDebugEvent("network.response",response.ok?"info":"error",{method,path:debugPath(path),status:response.status,duration_ms:Date.now()-started,content_type:response.headers.get("content-type")||"",retry_after:response.headers.get("retry-after")||"",error_code:payload&&payload.error?payload.error.code||"":""},"network");
+      if(response.ok)return payload;
+      const err=payload&&payload.error?payload.error:{};
+      if(err.code==="REQUEST_QUEUE_FULL"&&attempt===0){const wait=Number(response.headers.get("Retry-After"))||2;await new Promise((resolve)=>window.setTimeout(resolve,Math.min(5,wait)*1000));continue;}
+      throw new Error(err.message||("HTTP "+response.status));
     }
     throw new Error("片库请求繁忙，请稍后重试");
   }
@@ -197,6 +193,152 @@
     return (bytes / 1024 / 1024 / 1024).toFixed(2) + " GiB";
   }
 
+  const DEBUG_EVENT_LIMIT = 400;
+  const debugState = {enabled:false, tab:"overview", events:[], images:new Map(), server:null, renderID:0};
+
+  function debugPath(value) {
+    try {
+      const base=(window.location&&window.location.origin)||"http://127.0.0.1";
+      const u=new URL(String(value||""),base);
+      let path=u.pathname||"/";
+      if(path.startsWith("/api/v1/images/")) path="/api/v1/images/:token";
+      else if(path.startsWith("/api/v1/media/")) path="/api/v1/media/:token";
+      else if(path.startsWith("/api/v1/play/")) path="/api/v1/play/:episodeID";
+      else if(path.startsWith("/api/v1/series/")) {
+        const rest=path.slice("/api/v1/series/".length), slash=rest.indexOf("/");
+        path="/api/v1/series/:id"+(slash>=0?rest.slice(slash):"");
+      }
+      return u.origin!==base ? u.origin+"/…" : path;
+    } catch (_) { return String(value||"").split("?")[0].slice(0,180); }
+  }
+
+  function debugRedact(value,key,depth) {
+    key=String(key||""); depth=Number(depth)||0;
+    if(/clear.?key|content.?key|authorization|cookie|signature|password|secret|token/i.test(key)) return "[REDACTED]";
+    if(depth>7) return "[DEPTH_LIMIT]";
+    if(value==null||typeof value==="boolean"||typeof value==="number") return value;
+    if(typeof value==="string") {
+      let s=value.replace(/https?:\/\/[^\s"'<>]+/gi,(raw)=>debugPath(raw));
+      return s.length>600?s.slice(0,600)+"…":s;
+    }
+    if(Array.isArray(value)) return value.slice(0,300).map((v)=>debugRedact(v,"",depth+1));
+    if(typeof value==="object") { const o={}; Object.entries(value).slice(0,120).forEach(([k,v])=>o[k]=debugRedact(v,k,depth+1)); return o; }
+    return String(value);
+  }
+
+  function recordDebugEvent(event,level,detail,category) {
+    if(!debugState.enabled) return;
+    debugState.events.unshift({at:new Date().toISOString(),category:category||(/image/i.test(event)?"images":/route-b|playback|cenc|mse|video/i.test(event)?"playback":/request|network|http/i.test(event)?"network":"ui"),event:String(event||"event"),level:level||"info",detail:debugRedact(detail||{},"",0)});
+    if(debugState.events.length>DEBUG_EVENT_LIMIT) debugState.events.length=DEBUG_EVENT_LIMIT;
+    if($("#debug-drawer")&&!$("#debug-drawer").hidden) void renderDebugPanel();
+  }
+
+  function applyDebugMode(enabled) {
+    debugState.enabled=!!enabled;
+    if($("#debug-toggle-button")) $("#debug-toggle-button").hidden=!debugState.enabled;
+    if($("#debug-mode-enabled")) $("#debug-mode-enabled").checked=debugState.enabled;
+    document.body.classList.toggle("debug-enabled",debugState.enabled);
+    if(!debugState.enabled&&$("#debug-drawer")) $("#debug-drawer").hidden=true;
+    if($("#debug-summary")) $("#debug-summary").textContent=debugState.enabled?"已启用 · RAM 环形日志 · 脱敏":"Debug 已关闭";
+  }
+
+  function browserSnapshot() {
+    const nav=window.navigator||{},video=$("#web-player");
+    const ranges=(r)=>{const out=[];try{for(let i=0;i<r.length&&i<30;i++)out.push([Number(r.start(i).toFixed(3)),Number(r.end(i).toFixed(3))]);}catch(_){}return out;};
+    const connection=nav.connection||nav.mozConnection||nav.webkitConnection||{};
+    return debugRedact({
+      captured_at:new Date().toISOString(),version:document.querySelector(".footer b")?.textContent||"unknown",
+      page:debugPath(window.location&&window.location.href||"/"),
+      browser:{user_agent:nav.userAgent||"",platform:nav.platform||"",language:nav.language||"",standalone:isStandaloneApp()},
+      device:{hardware_concurrency:nav.hardwareConcurrency||null,device_memory_gib:nav.deviceMemory||null,max_touch_points:nav.maxTouchPoints||0},
+      network:{effective_type:connection.effectiveType||"",rtt_ms:connection.rtt||null,downlink_mbps:connection.downlink||null,save_data:!!connection.saveData},
+      viewport:{width:window.innerWidth||null,height:window.innerHeight||null,dpr:window.devicePixelRatio||1},
+      playback:video?{series_id:state.playback.seriesId||"",series_title:state.playback.seriesTitle||"",episode_index:state.playback.index,episode_number:state.playback.episodes[state.playback.index]?.number||state.playback.index+1,backend:state.playback.activeBackend||getPlaybackBackend(),quality:state.playback.quality,speed:state.playback.speed,source:debugPath(video.currentSrc||video.src||""),paused:!!video.paused,ended:!!video.ended,current_time:Number((video.currentTime||0).toFixed(3)),duration:Number.isFinite(video.duration)?Number(video.duration.toFixed(3)):null,ready_state:video.readyState,network_state:video.networkState,media_error_code:video.error?.code||0,media_error_message:video.error?.message||"",video_width:video.videoWidth||0,video_height:video.videoHeight||0,playback_rate:video.playbackRate||1,buffered:ranges(video.buffered),cross_origin:video.crossOrigin||""}:null
+    },"",0);
+  }
+
+  async function fetchDebugServerReport() {
+    const response=await fetch("/api/v1/debug/report?limit=300",{cache:"no-store",headers:{"Accept":"application/json"}});
+    const data=await response.json();
+    if(!response.ok) throw new Error(data?.error?.message||("HTTP "+response.status));
+    debugState.server=data;
+    return data;
+  }
+
+  function buildDebugReport(markdown) {
+    const report=debugRedact({generated_at:new Date().toISOString(),browser:browserSnapshot(),local_events:debugState.events.slice(0,DEBUG_EVENT_LIMIT),image_failures:Array.from(debugState.images.values()).slice(-250),server_report:debugState.server},"",0);
+    if(!markdown) return JSON.stringify(report,null,2);
+    return ["# 贝小果 Debug 诊断报告","","生成时间："+report.generated_at,"","## 浏览器 / 播放器","",JSON.stringify(report.browser,null,2),"","## 图片失败",JSON.stringify(report.image_failures,null,2),"","## 前端事件",JSON.stringify(report.local_events,null,2),"","## N1 服务端",JSON.stringify(report.server_report,null,2)].join("\n");
+  }
+
+  async function renderDebugPanel() {
+    const output=$("#debug-output"); if(!output||!debugState.enabled)return;
+    const id=++debugState.renderID,tab=debugState.tab;
+    if($("#debug-summary"))$("#debug-summary").textContent="前端事件 "+debugState.events.length+" · 图片失败 "+debugState.images.size;
+    if(tab==="overview"||tab==="server"){try{await fetchDebugServerReport();}catch(e){debugState.server={error:String(e&&e.message||e)};}}
+    if(id!==debugState.renderID||$("#debug-drawer").hidden)return;
+    let value;
+    if(tab==="overview")value={browser:browserSnapshot(),recent_events:debugState.events.slice(0,80),recent_image_failures:Array.from(debugState.images.values()).slice(-25),server:debugState.server};
+    else if(tab==="playback")value={playback:browserSnapshot().playback,events:debugState.events.filter(e=>e.category==="playback").slice(0,300)};
+    else if(tab==="network")value={events:debugState.events.filter(e=>e.category==="network").slice(0,300)};
+    else if(tab==="images")value={local_failures:Array.from(debugState.images.values()).slice(-250),server_image_events:debugState.server?.image_events||[],stats:debugState.server?.images||{}};
+    else if(tab==="browser")value=browserSnapshot(); else value=debugState.server||{error:"尚无服务端报告"};
+    output.textContent=JSON.stringify(debugRedact(value,"",0),null,2);
+  }
+
+  function openDebugDrawer(tab) {
+    if(!debugState.enabled){showToast("请先在设置中启用 Debug 诊断模式");return;}
+    if(tab)debugState.tab=tab;
+    const drawer=$("#debug-drawer");drawer.hidden=false;
+    drawer.querySelectorAll("[data-debug-tab]").forEach(b=>b.classList.toggle("active",b.dataset.debugTab===debugState.tab));
+    void renderDebugPanel();
+  }
+
+  async function copyDebugReport() {
+    const text=buildDebugReport(false);
+    try {
+      const nav=window.navigator||{};
+      if(nav.clipboard&&nav.clipboard.writeText)await nav.clipboard.writeText(text);
+      else {const area=document.createElement("textarea");area.value=text;area.style.position="fixed";document.body.appendChild(area);area.select();const ok=document.execCommand&&document.execCommand("copy");area.remove();if(!ok)throw new Error("剪贴板不可用");}
+      showToast("Debug 报告已复制");
+    } catch(e){showToast("复制失败，请导出 TXT："+String(e&&e.message||e));}
+  }
+
+  function exportDebugReport(markdown) {
+    const blob=new Blob([buildDebugReport(!!markdown)],{type:markdown?"text/markdown;charset=utf-8":"text/plain;charset=utf-8"});
+    const url=URL.createObjectURL(blob),a=document.createElement("a");
+    a.href=url;a.download="beixiaoguo-debug-"+new Date().toISOString().replace(/[:.]/g,"-")+(markdown?".md":".txt");a.style.display="none";
+    document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+
+  async function clearDebugReport() {
+    if(!debugState.enabled)return;
+    try {const r=await fetch("/api/v1/debug/clear",{method:"POST",cache:"no-store"});const d=await r.json();if(!r.ok)throw new Error(d?.error?.message||("HTTP "+r.status));}
+    catch(e){showToast("清空服务端记录失败："+String(e&&e.message||e));return;}
+    debugState.events=[];debugState.images.clear();debugState.server=null;await renderDebugPanel();showToast("已清空服务端与当前浏览器诊断记录");
+  }
+
+  async function probeFailedImage(url,title,attempts) {
+    const item={time:new Date().toISOString(),title:String(title||""),source:debugPath(url),attempts:Number(attempts)||0,status:0,content_type:"",proxy_error:"",retry_after:""};
+    try {const r=await fetch(url,{method:"HEAD",cache:"no-store"});item.status=r.status;item.content_type=r.headers.get("content-type")||"";item.proxy_error=r.headers.get("x-bxg-image-error")||"";item.retry_after=r.headers.get("retry-after")||"";item.content_length=r.headers.get("content-length")||"";if(r.ok&&item.content_type.includes("image/heic"))item.proxy_error=item.proxy_error||"BROWSER_CANNOT_DECODE_HEIC";}
+    catch(e){item.proxy_error="NETWORK_ERROR";item.message=String(e&&e.message||e);}
+    debugState.images.set(item.source+"|"+item.title,debugRedact(item,"",0));while(debugState.images.size>250)debugState.images.delete(debugState.images.keys().next().value);
+    recordDebugEvent("image.probe",item.status>=400?"error":"warn",item,"images");
+  }
+
+  async function recoverImageFromSeries(image,oldSource,placeholder) {
+    const id=image.dataset.seriesId||(image.closest(".series-card")&&image.closest(".series-card").dataset.id)||"";
+    if(!id||image.dataset.seriesRefreshTried==="1")return;
+    image.dataset.seriesRefreshTried="1";
+    try {
+      const result=await request("/api/v1/series/"+encodeURIComponent(id)+"/detail"),series=result.series||result,fresh=safeImage(series.cover_url||series.coverUrl);
+      if(!fresh||fresh===oldSource||!placeholder.isConnected)return;
+      const replacement=document.createElement("img");replacement.loading="lazy";replacement.decoding="async";replacement.alt=image.alt||series.title||"";
+      replacement.dataset.seriesId=id;replacement.dataset.originalSrc=fresh;replacement.src=fresh+(fresh.includes("?")?"&":"?")+"_bxg_source_refresh="+Date.now();
+      placeholder.replaceWith(replacement);recordDebugEvent("image.source-refreshed","info",{series_id:id,source:debugPath(fresh)},"images");
+    } catch(e){recordDebugEvent("image.source-refresh-failed","warn",{series_id:id,error:String(e&&e.message||e)},"images");}
+  }
+
   function fillSettingsForm(settings) {
     const fields = {
       "preheat-enabled":"preheat_enabled",
@@ -209,7 +351,8 @@
       "image-ram-idle-hours":"image_ram_idle_hours",
       "image-disk-retention-days":"image_disk_retention_days",
       "api-ram-mib":"api_ram_mib",
-      "api-max-entries":"api_max_entries"
+      "api-max-entries":"api_max_entries",
+      "debug-mode-enabled":"debug_enabled"
     };
     Object.keys(fields).forEach((id) => {
       const input = $("#" + id);
@@ -232,7 +375,8 @@
       image_ram_idle_hours:Number($("#image-ram-idle-hours").value),
       image_disk_retention_days:Number($("#image-disk-retention-days").value),
       api_ram_mib:Number($("#api-ram-mib").value),
-      api_max_entries:Number($("#api-max-entries").value)
+      api_max_entries:Number($("#api-max-entries").value),
+      debug_enabled:$("#debug-mode-enabled").checked
     };
   }
 
@@ -254,7 +398,9 @@
       "图片闪存：" + formatBytes(cache.image_disk_bytes) + " / " + formatBytes(cache.image_disk_limit_bytes) + " · " + (cache.image_disk_entries || 0) + " 张",
       "API RAM：" + formatBytes(cache.api_bytes) + " · " + (cache.api_entries || 0) + " 条"
     ];
+    preheatText.push("", "Debug 诊断：" + ((data.settings || {}).debug_enabled ? "已开启 · RAM 环形日志" : "已关闭"));
     $("#settings-live").textContent = preheatText.join("\n");
+    if(data.settings)applyDebugMode(data.settings.debug_enabled);
   }
 
   async function refreshSettings(fillForm) {
@@ -279,27 +425,21 @@
   }
 
   function handleGridImageError(event) {
-    const image = event.target;
-    if (!image || image.tagName !== "IMG") return;
-    const attempts = Number(image.dataset.retryCount) || 0;
-    const source = image.dataset.originalSrc || image.getAttribute("src") || image.src || "";
-    if (attempts < 2 && source) {
-      image.dataset.originalSrc = source;
-      image.dataset.retryCount = String(attempts + 1);
-      const separator = source.includes("?") ? "&" : "?";
-      // Match the server's Retry-After: 2 response and leave time for a short
-      // CDN/network recovery before spending the second bounded retry.
-      const delay = attempts === 0 ? 1200 : 2800;
-      window.setTimeout(() => {
-        if (!image.isConnected) return;
-        image.src = source + separator + "_bxg_retry=" + (attempts + 1) + "_" + Date.now();
-      }, delay);
+    const image=event.target;
+    if(!image||image.tagName!=="IMG"||image.dataset.bxgRecoveryBusy==="1")return;
+    const attempts=Number(image.dataset.retryCount)||0;
+    const source=image.dataset.originalSrc||image.getAttribute("src")||image.src||"";
+    recordDebugEvent("image.load-error","warn",{title:image.alt||"",source:debugPath(source),attempts,natural_width:image.naturalWidth||0,natural_height:image.naturalHeight||0,series_id:image.dataset.seriesId||(image.closest(".series-card")&&image.closest(".series-card").dataset.id)||""},"images");
+    if(attempts<2&&source){
+      image.dataset.originalSrc=source;image.dataset.retryCount=String(attempts+1);
+      const separator=source.includes("?")?"&":"?",delay=attempts===0?1200:2800;
+      window.setTimeout(()=>{if(image.isConnected)image.src=source+separator+"_bxg_retry="+(attempts+1)+"_"+Date.now();},delay);
       return;
     }
-    const placeholder = document.createElement("div");
-    placeholder.className = "poster-placeholder";
-    placeholder.textContent = "贝";
-    image.replaceWith(placeholder);
+    const placeholder=document.createElement("div");placeholder.className="poster-placeholder";placeholder.textContent="贝";placeholder.setAttribute("aria-label","封面加载失败");
+    image.dataset.bxgRecoveryBusy="1";image.replaceWith(placeholder);
+    void probeFailedImage(source,image.alt,attempts);
+    void recoverImageFromSeries(image,source,placeholder);
   }
 
   function renderCards(items, append) {
@@ -316,7 +456,7 @@
       const tag = data.tag ? '<span class="poster-tag">' + escapeHTML(data.tag) + '</span>' : "";
       return '<article class="series-card" tabindex="0" role="button" data-id="' + escapeHTML(data.id) + '" aria-label="查看 ' + escapeHTML(data.title) + '">' +
         '<div class="poster-wrap">' +
-        (cover ? '<img loading="lazy" decoding="async" src="' + escapeHTML(cover) + '" data-original-src="' + escapeHTML(cover) + '" alt="' + escapeHTML(data.title) + '">' : '<div class="poster-placeholder">贝</div>') +
+        (cover ? '<img loading="lazy" decoding="async" data-series-id="' + escapeHTML(data.id) + '" src="' + escapeHTML(cover) + '" data-original-src="' + escapeHTML(cover) + '" alt="' + escapeHTML(data.title) + '">' : '<div class="poster-placeholder">贝</div>') +
         tag + (fav ? '<span class="poster-tag favorite-tag">♥</span>' : "") +
         '</div><h3 class="card-title">' + escapeHTML(data.title) + '</h3>' +
         '<div class="card-meta">' + escapeHTML(data.episode_count ? data.episode_count + " 集" : data.heat || "短剧") + '</div>' +
@@ -339,7 +479,7 @@
       return;
     }
     el.hidden = false;
-    el.innerHTML = '<div class="feature-inner"><img loading="lazy" src="' + escapeHTML(safeImage(first.cover_url)) + '" alt="">' +
+    el.innerHTML = '<div class="feature-inner"><img loading="lazy" data-series-id="' + escapeHTML(first.id) + '" data-original-src="' + escapeHTML(safeImage(first.cover_url)) + '" src="' + escapeHTML(safeImage(first.cover_url)) + '" alt="' + escapeHTML(first.title) + '">' +
       '<div class="feature-text"><div class="feature-label">TODAY’S PICK</div><h3>' + escapeHTML(first.title) + '</h3>' +
       '<p>' + escapeHTML(first.description || (first.episode_count ? first.episode_count + " 集 · 点开查看详情" : "点开查看剧集详情")) + '</p></div></div>';
   }
@@ -1842,6 +1982,7 @@
   window.addEventListener("resize", maybeAutoLoadMore, {passive:true});
   // Capture load failures for catalogue, hero and detail images, not just grid cards.
   document.addEventListener("error", handleGridImageError, true);
+  document.addEventListener("load",(event)=>{const image=event.target;if(image&&image.tagName==="IMG"&&debugState.enabled)recordDebugEvent("image.loaded","info",{title:image.alt||"",source:debugPath(image.currentSrc||image.src),width:image.naturalWidth,height:image.naturalHeight},"images");},true);
   $("#series-grid").addEventListener("click", (event) => {
     const card = event.target.closest(".series-card");
     if (card) openDetail(card.dataset.id);
@@ -1894,6 +2035,14 @@
       : "已选择 N1 兼容代理路线；下一集起生效");
   });
   $("#settings-button").addEventListener("click", openSettings);
+  $("#debug-toggle-button").addEventListener("click",()=>{if($("#debug-drawer").hidden)openDebugDrawer(debugState.tab);else $("#debug-drawer").hidden=true;});
+  $("#debug-close").addEventListener("click",()=>{$("#debug-drawer").hidden=true;});
+  $("#debug-refresh").addEventListener("click",()=>{void renderDebugPanel();});
+  $("#debug-copy").addEventListener("click",()=>{void copyDebugReport();});
+  $("#debug-export-txt").addEventListener("click",()=>exportDebugReport(false));
+  $("#debug-export-md").addEventListener("click",()=>exportDebugReport(true));
+  $("#debug-clear").addEventListener("click",()=>{void clearDebugReport();});
+  $("#debug-drawer").querySelector(".debug-tabs").addEventListener("click",(event)=>{const b=event.target.closest("[data-debug-tab]");if(!b)return;debugState.tab=b.dataset.debugTab||"overview";$("#debug-drawer").querySelectorAll("[data-debug-tab]").forEach(x=>x.classList.toggle("active",x===b));void renderDebugPanel();});
   $("#settings-close").addEventListener("click", () => {
     $("#settings-dialog").close();
     window.clearInterval(settingsRefreshTimer);
@@ -1904,13 +2053,10 @@
     const submit = $("#settings-form button[type='submit']");
     submit.disabled = true;
     try {
-      await request("/api/v1/settings", {
-        method:"PUT",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify(readSettingsForm())
-      });
+      const saved=await request("/api/v1/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(readSettingsForm())});
       await refreshSettings(true);
       showToast("设置已保存并立即生效");
+      if(saved.settings&&saved.settings.debug_enabled){$("#settings-dialog").close();openDebugDrawer("overview");}
     } catch (error) {
       showToast(error.message || "保存设置失败");
     } finally {
@@ -1951,5 +2097,6 @@
   });
   window.addEventListener("pagehide", () => { setPlaybackActivity(false); stopRouteBPlayback().catch(() => {}); });
 
+  fetch("/api/v1/settings",{cache:"no-store",headers:{"Accept":"application/json"}}).then(r=>r.ok?r.json():null).then(d=>{if(d&&d.settings)applyDebugMode(d.settings.debug_enabled);}).catch(()=>{});
   loadView("discover", false);
 })();

@@ -62,6 +62,7 @@ function getElement(selector) {
   const classes = new Set();
   const element = {
     selector,
+    id: /^#[^\\s]+$/.test(selector) ? selector.slice(1) : "",
     type: "text",
     value: "",
     checked: false,

@@ -102,11 +102,14 @@ func (s *Server) updatePreheat(change func(*preheatStatus)) {
 }
 
 func (s *Server) runPreheatCycle() {
+	ctx, cancel := context.WithCancel(context.Background())
 	if !s.preheatMu.TryLock() {
+		cancel()
 		return
 	}
 	if s.preheat.Running {
 		s.preheatMu.Unlock()
+		cancel()
 		return
 	}
 	now := time.Now()
@@ -116,9 +119,9 @@ func (s *Server) runPreheatCycle() {
 		TargetItems: cfg.PreheatItems, LastResult: "运行中",
 		NextRunAt: now.Truncate(time.Hour).Add(time.Hour),
 	}
+	s.preheatCancel = cancel
+	s.preheatStopRequested = false
 	s.preheatMu.Unlock()
-
-	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	monitorDone := make(chan struct{})
 	go func() {
@@ -196,22 +199,30 @@ func (s *Server) runPreheatCycle() {
 	interrupted := ctx.Err() != nil
 	cancel()
 	<-monitorDone
-	s.updatePreheat(func(st *preheatStatus) {
-		st.Running = false
-		st.FinishedAt = time.Now()
-		if interrupted {
-			st.LastResult = "因播放活动或设置变更而暂停，未完成任务留待下轮"
-			st.Skipped++
-			st.Phase = "已暂停"
-		} else if st.APIFailed > 0 || st.ImagesFailed > 0 {
-			st.LastResult = "已完成，部分任务失败或超时"
-			st.Phase = "完成（有跳过项）"
-		} else {
-			st.LastResult = "全部预热完成"
-			st.Phase = "完成"
-		}
-		st.Current = ""
-	})
+	s.preheatMu.Lock()
+	manualStop := s.preheatStopRequested
+	s.preheatCancel = nil
+	s.preheatStopRequested = false
+	st := &s.preheat
+	st.Running = false
+	st.FinishedAt = time.Now()
+	if interrupted && manualStop {
+		st.LastResult = "已手动停止，未完成任务留待下次"
+		st.Skipped++
+		st.Phase = "已停止"
+	} else if interrupted {
+		st.LastResult = "因播放活动或设置变更而暂停，未完成任务留待下轮"
+		st.Skipped++
+		st.Phase = "已暂停"
+	} else if st.APIFailed > 0 || st.ImagesFailed > 0 {
+		st.LastResult = "已完成，部分任务失败或超时"
+		st.Phase = "完成（有跳过项）"
+	} else {
+		st.LastResult = "全部预热完成"
+		st.Phase = "完成"
+	}
+	st.Current = ""
+	s.preheatMu.Unlock()
 }
 
 func uniqueStrings(values []string) []string {
@@ -506,6 +517,44 @@ func (s *Server) preheatRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]any{"accepted": true, "status": s.preheatSnapshot()})
 }
 
+func (s *Server) preheatStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.preheatMu.Lock()
+	cancel := s.preheatCancel
+	running := s.preheat.Running
+	if running {
+		s.preheatStopRequested = true
+		s.preheat.Phase = "正在停止"
+	}
+	s.preheatMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stopped": running,
+		"status": s.preheatSnapshot(),
+	})
+}
+
+// stopPreheatForMaintenance prevents a background run from refilling a cache
+// immediately after the user explicitly clears it.
+func (s *Server) stopPreheatForMaintenance() {
+	s.preheatMu.Lock()
+	cancel := s.preheatCancel
+	if s.preheat.Running {
+		s.preheatStopRequested = true
+		s.preheat.Phase = "正在停止（缓存维护）"
+	}
+	s.preheatMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func settingsResponse(s *Server) map[string]any {
 	stats := map[string]any{}
 	if s.images != nil {
@@ -514,6 +563,8 @@ func settingsResponse(s *Server) map[string]any {
 		stats["image_ram_limit_bytes"] = imageStats.RAMLimitBytes
 		stats["image_disk_bytes"] = imageStats.DiskBytes
 		stats["image_disk_limit_bytes"] = imageStats.DiskLimitBytes
+		stats["image_disk_free_bytes"] = imageStats.DiskFreeBytes
+		stats["heic_converter"] = imageStats.HEICConverter
 		stats["image_ram_entries"] = imageStats.RAMEntries
 		stats["image_disk_entries"] = imageStats.DiskEntries
 	}

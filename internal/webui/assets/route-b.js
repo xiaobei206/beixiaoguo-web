@@ -1,5 +1,5 @@
-import { probeDirectMediaMetadata } from "./cenc-probe.js?v=0.1.51";
-import { watchGoRuntimeExit } from "./wasm-runtime-lifecycle.js?v=0.1.51";
+import { probeDirectMediaMetadata } from "./cenc-probe.js?v=0.1.52";
+import { watchGoRuntimeExit } from "./wasm-runtime-lifecycle.js?v=0.1.52";
 
 const ROUTE_B_MOBILE = typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || "");
 export const ROUTE_B_LIMITS = Object.freeze({
@@ -19,7 +19,8 @@ export const ROUTE_B_LIMITS = Object.freeze({
 let wasmRuntimePromise = null;
 let wasmRuntimeGeneration = 0;
 let wasmScriptPromise = null;
-let diagnosticInFlight = false;
+let activeRouteBPreflights = 0;
+const MAX_ACTIVE_ROUTE_B_SESSIONS = 2;
 let activeRouteBSessionStop = null;
 const routeBFetchers = new Map();
 let routeBFetchRouter = null;
@@ -140,7 +141,7 @@ async function ensureWasmScript() {
   if (!wasmScriptPromise) {
     wasmScriptPromise = new Promise((resolve, reject) => {
       const script = document.createElement("script");
-      script.src = "/assets/wasm_exec.js?v=0.1.51";
+      script.src = "/assets/wasm_exec.js?v=0.1.52";
       script.async = true;
       script.onload = () => typeof globalThis.Go === "function"
         ? resolve()
@@ -161,7 +162,7 @@ async function ensureCencWasm() {
     let generationPromise;
     const startupPromise = (async () => {
       await ensureWasmScript();
-      const response = await fetch("/assets/cenc-range.wasm?v=0.1.51", {
+      const response = await fetch("/assets/cenc-range.wasm?v=0.1.52", {
         method: "GET", mode: "same-origin", credentials: "same-origin", cache: "force-cache", referrerPolicy: "no-referrer"
       });
       if (!response.ok) throw routeBError("cenc-wasm-http-error", "CENC WASM asset request failed", response.status);
@@ -612,7 +613,10 @@ function cleanupRouteBState(state) {
   }
   state.rangeCache.clear();
   state.keepAlive = false;
-  diagnosticInFlight = false;
+  if (state.preflightCounted) {
+    activeRouteBPreflights = Math.max(0, activeRouteBPreflights - 1);
+    state.preflightCounted = false;
+  }
 }
 
 async function withRouteBLayoutLease(state, operation) {
@@ -642,6 +646,8 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
     throw routeBError("cenc-wasm-fmp4-api-missing", "CENC WASM lacks the continuous fMP4 playback API");
   }
   const signal = options && options.signal || null;
+  const bufferAheadSeconds = Math.max(10, Math.min(120, Number(options && options.bufferAheadSeconds) || ROUTE_B_LIMITS.bufferAheadSeconds));
+  const backBufferSeconds = Math.max(5, Math.min(90, Number(options && options.backBufferSeconds) || ROUTE_B_LIMITS.backBufferSeconds));
   const checkAbort = () => { if (signal && signal.aborted) throw routeBAbortError(); };
   checkAbort();
   const info = parseWasmJSON(await awaitRouteBOperation(state.api.fmp4Info(state.layoutId, state.leaseId), signal, state), "fmp4Info");
@@ -850,7 +856,7 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
 
 
 
-  const pruneBackBuffer = async (keepSeconds = ROUTE_B_LIMITS.backBufferSeconds) => {
+  const pruneBackBuffer = async (keepSeconds = backBufferSeconds) => {
     const cut = currentTime() - keepSeconds;
     if (!(cut > 1)) return;
     await removeBeforeTime(videoBuffer, cut);
@@ -880,7 +886,7 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
       const time = currentTime();
       const end = currentBufferedEnd();
       const ahead = end === null ? 0 : Math.max(0, end - time);
-      if (ahead >= ROUTE_B_LIMITS.bufferAheadSeconds) break;
+      if (ahead >= bufferAheadSeconds) break;
       const index = findNextRouteBGopIndex(
         gops, end, time,
         (gop) => appended.has(gop.index) && isGopBuffered(gop)
@@ -1116,9 +1122,10 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
       return stopPromise;
     }
 
-    activeRouteBSessionStop = stopSession;
+    if (!options.allowConcurrent) activeRouteBSessionStop = stopSession;
     return {
       ok: true, mode: "continuous", durationSeconds: Number(info.durationSeconds) || null,
+      promote: () => { if (!stopped) activeRouteBSessionStop = stopSession; },
       gopCount: gops.length, firstGopIndex: firstGop, startupGops: startupCount,
       videoCodec: info.videoCodec, audioCodec: info.audioCodec,
       getRangeStats: () => ({ rangeRequests: state.rangeRequests, rangeBytes: state.rangeBytes }),
@@ -1163,17 +1170,23 @@ export async function runRouteBFirstGop(video, input, onDiagnostic = () => {}, o
 export async function runRouteBPreflight(input, onDiagnostic = () => {}, options = {}) {
   const outerSignal = (options && ((options.continuousOptions && options.continuousOptions.signal) ||
     (options.firstGopOptions && options.firstGopOptions.signal) || options.signal)) || null;
+  const allowConcurrent = !!(options && options.continuousOptions && options.continuousOptions.allowConcurrent);
   const abortState = { abortControllers: new Set() };
   if (outerSignal && outerSignal.aborted) throw routeBAbortError();
-  if (activeRouteBSessionStop) {
+  if (activeRouteBSessionStop && !allowConcurrent) {
     const previousStop = activeRouteBSessionStop;
     try { await awaitRouteBOperation(previousStop({ restoreOriginal: false }), outerSignal, abortState); } catch (error) { if (outerSignal && outerSignal.aborted) throw routeBAbortError(); }
     if (activeRouteBSessionStop === previousStop) activeRouteBSessionStop = null;
   }
-  if (diagnosticInFlight) throw routeBError("preflight-busy", "A Route B preflight is already running");
+  if (activeRouteBPreflights >= MAX_ACTIVE_ROUTE_B_SESSIONS) {
+    throw routeBError("preflight-busy", "Route B reached the two-session playback/prewarm limit");
+  }
   if (outerSignal && outerSignal.aborted) throw routeBAbortError();
-  diagnosticInFlight = true;
+  activeRouteBPreflights++;
   const state = {
+    preflightCounted: true,
+    episodeCacheKey: String(input && input.cacheKey || ""),
+    episodeId: String(input && input.episodeId || ""),
     totalBytes: 0,
     rangeRequests: 0,
     rangeBytes: 0,
@@ -1223,6 +1236,18 @@ export async function runRouteBPreflight(input, onDiagnostic = () => {}, options
         throw routeBError("range-request-out-of-bounds", "Range request exceeds the reported media length");
       }
       const cacheKey = String(offset) + ":" + String(count);
+      const episodeCache = globalThis.__BXG_EPISODE_RAM_CACHE;
+      if (state.episodeCacheKey && episodeCache && typeof episodeCache.readRange === "function") {
+        const cached = episodeCache.readRange(state.episodeCacheKey, offset, count);
+        if (cached) {
+          if (state.totalBytes && state.totalBytes !== cached.totalBytes) {
+            cached.bytes.fill(0);
+            throw routeBError("episode-cache-size-mismatch", "Cached episode byte count does not match the current source");
+          }
+          state.totalBytes = cached.totalBytes;
+          return cached.bytes;
+        }
+      }
       if (state.rangeCache.has(cacheKey)) return state.rangeCache.get(cacheKey).slice();
       const requestLimit = options && options.continuousVideo ? ROUTE_B_LIMITS.maxSessionRequests : ROUTE_B_LIMITS.maxRequests;
       const byteLimit = options && options.continuousVideo ? ROUTE_B_LIMITS.maxSessionRangeBytes : ROUTE_B_LIMITS.maxRangeBytes;

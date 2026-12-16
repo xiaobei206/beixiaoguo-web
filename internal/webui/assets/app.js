@@ -237,8 +237,13 @@
     debugState.enabled=!!enabled;
     if($("#debug-toggle-button")) $("#debug-toggle-button").hidden=!debugState.enabled;
     if($("#debug-mode-enabled")) $("#debug-mode-enabled").checked=debugState.enabled;
-    document.body.classList.toggle("debug-enabled",debugState.enabled);
-    if(!debugState.enabled&&$("#debug-drawer")) $("#debug-drawer").hidden=true;
+    if(document.body&&document.body.classList) document.body.classList.toggle("debug-enabled",debugState.enabled);
+    if(!debugState.enabled) {
+      debugState.events=[];
+      debugState.images.clear();
+      debugState.server=null;
+      if($("#debug-drawer")) $("#debug-drawer").hidden=true;
+    }
     if($("#debug-summary")) $("#debug-summary").textContent=debugState.enabled?"已启用 · RAM 环形日志 · 脱敏":"Debug 已关闭";
   }
 
@@ -1539,7 +1544,7 @@
       const cover = safeImage(series.cover_url || series.coverUrl);
       const fav = state.favorites.some((entry) => entry.id === id);
       $("#detail-dialog").classList.add("watch-mode");
-      document.body.classList.add("in-watch-view");
+      if(document.body&&document.body.classList) document.body.classList.add("in-watch-view");
       state.playback = {seriesId:id,seriesTitle:title,seriesCover:cover,seriesArtworkDataURL:"",episodes:episodes,index:-1,quality:"best",speed:1,requestId:0,temporaryBoost:false};
       body.innerHTML =
         '<div class="watch-page">' +
@@ -1889,7 +1894,7 @@
         }
         video.crossOrigin = "anonymous";
         status.textContent = "Route B 正在启动浏览器 Range/WASM 解密和双轨 MSE…";
-        const routeBModule = await import("/assets/route-b.js?v=0.1.45");
+        const routeBModule = await import("/assets/route-b.js?v=0.1.46");
         if (requestID !== playback.requestId) return;
 
         let session = null;
@@ -2146,7 +2151,7 @@
     stopPlayback();
     setPlayerWebFullscreen(false);
     $("#detail-dialog").classList.remove("watch-mode");
-    document.body.classList.remove("in-watch-view");
+    if(document.body&&document.body.classList) document.body.classList.remove("in-watch-view");
     if(closingFromPopstate) {
       closingFromPopstate=false;
       watchHistoryEntry=false;

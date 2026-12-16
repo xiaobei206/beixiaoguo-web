@@ -450,7 +450,7 @@
     const placeholder = document.createElement("div");
     placeholder.className = "poster-placeholder";
     placeholder.textContent = "贝";
-    placeholder.setAttribute("aria-label", "封面加载失败");
+    if (typeof placeholder.setAttribute === "function") placeholder.setAttribute("aria-label", "封面加载失败");
     image.dataset.bxgRecoveryBusy = "1";
     image.replaceWith(placeholder);
     if (debugState.enabled) void probeFailedImage(source, image.alt, attempts);

@@ -654,6 +654,7 @@
     }
   }
 
+  // Keep speculative catalogue paging out of the way while the watch dialog owns the screen.
   function scheduleAutoLoad(view, key, delay) {
     window.setTimeout(() => {
       const watchDialog = $("#detail-dialog");

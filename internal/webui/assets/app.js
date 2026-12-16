@@ -11,6 +11,9 @@
   let routeBStartupPromise = null;
   let routeBPlaybackDisposer = null;
   const PLAYBACK_BACKEND_STORAGE_KEY = "beixiaoguo.web.playback-backend.v1";
+  const PLAYBACK_QUALITY_STORAGE_KEY = "beixiaoguo.web.default-quality.v1";
+  const PLAYBACK_SPEED_STORAGE_KEY = "beixiaoguo.web.default-speed.v1";
+  const AUTOPLAY_NEXT_STORAGE_KEY = "beixiaoguo.web.autoplay-next.v1";
   let deferredInstallPrompt = null;
 
   function getPlaybackBackend() {
@@ -25,6 +28,49 @@
     const normalized = value === "route-b" ? "route-b" : "proxy";
     try { localStorage.setItem(PLAYBACK_BACKEND_STORAGE_KEY, normalized); } catch (_) {}
     return normalized;
+  }
+
+  const ALLOWED_DEFAULT_QUALITIES = ["best", "1080p", "720p"];
+  const ALLOWED_DEFAULT_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+
+  function readPlaybackPreferences() {
+    let quality = "best", speed = 1, autoplayNext = true;
+    try {
+      const storedQuality = localStorage.getItem(PLAYBACK_QUALITY_STORAGE_KEY);
+      const storedSpeed = Number(localStorage.getItem(PLAYBACK_SPEED_STORAGE_KEY));
+      if (ALLOWED_DEFAULT_QUALITIES.includes(storedQuality)) quality = storedQuality;
+      if (ALLOWED_DEFAULT_SPEEDS.includes(storedSpeed)) speed = storedSpeed;
+      autoplayNext = localStorage.getItem(AUTOPLAY_NEXT_STORAGE_KEY) !== "false";
+    } catch (_) {}
+    return {quality, speed, autoplayNext};
+  }
+
+  let playbackPrefs = readPlaybackPreferences();
+
+  function savePlaybackPreferences(changes) {
+    const next = Object.assign({}, playbackPrefs, changes || {});
+    if (!ALLOWED_DEFAULT_QUALITIES.includes(next.quality)) next.quality = "best";
+    if (!ALLOWED_DEFAULT_SPEEDS.includes(Number(next.speed))) next.speed = 1;
+    next.speed = Number(next.speed);
+    next.autoplayNext = next.autoplayNext !== false;
+    playbackPrefs = next;
+    try {
+      localStorage.setItem(PLAYBACK_QUALITY_STORAGE_KEY, next.quality);
+      localStorage.setItem(PLAYBACK_SPEED_STORAGE_KEY, String(next.speed));
+      localStorage.setItem(AUTOPLAY_NEXT_STORAGE_KEY, next.autoplayNext ? "true" : "false");
+    } catch (_) {}
+    return playbackPrefs;
+  }
+
+  function fillLocalPreferencesForm() {
+    const backend = $("#playback-backend");
+    const quality = $("#pref-quality");
+    const speed = $("#pref-speed");
+    const autoplay = $("#pref-autoplay-next");
+    if (backend) backend.value = getPlaybackBackend();
+    if (quality) quality.value = playbackPrefs.quality;
+    if (speed) speed.value = String(playbackPrefs.speed);
+    if (autoplay) autoplay.checked = playbackPrefs.autoplayNext;
   }
 
   async function stopRouteBPlayback() {
@@ -70,7 +116,7 @@
     loadSequence: 0,
     autoLoadScheduled: false,
     detailRequestId: 0,
-    playback: {seriesId:"",seriesTitle:"",seriesCover:"",seriesArtworkDataURL:"",episodes:[],index:-1,quality:"best",speed:1,requestId:0,temporaryBoost:false}
+    playback: {seriesId:"",seriesTitle:"",seriesCover:"",seriesArtworkDataURL:"",episodes:[],index:-1,quality:playbackPrefs.quality,speed:playbackPrefs.speed,requestId:0,temporaryBoost:false}
   };
 
   const navLabels = {
@@ -135,14 +181,29 @@
 
   function showToast(message) {
     const el = $("#toast");
-    if (typeof el.show === "function" && !el.open) el.show();
+    if (!el) return;
     el.textContent = message;
+    if (typeof el.showPopover === "function") {
+      try {
+        if (!el.matches(":popover-open")) el.showPopover();
+      } catch (_) {}
+    } else {
+      // Older Safari versions do not implement Popover. Place fallback inside
+      // the active dialog, where it is not hidden by the modal top layer.
+      const activeDialog = document.querySelector("dialog[open]");
+      if (activeDialog && el.parentElement !== activeDialog) activeDialog.appendChild(el);
+      el.dataset.fallbackOpen = "1";
+    }
     el.classList.add("show");
     window.clearTimeout(state.toastTimer);
     state.toastTimer = window.setTimeout(() => {
       el.classList.remove("show");
-      if (typeof el.close === "function" && el.open) el.close();
-    }, 2400);
+      if (typeof el.hidePopover === "function") {
+        try { el.hidePopover(); } catch (_) {}
+      } else {
+        delete el.dataset.fallbackOpen;
+      }
+    }, 2600);
   }
 
   async function request(path, options) {
@@ -230,18 +291,29 @@
     return String(value);
   }
 
+  let debugRenderDebounce = 0;
+
   function recordDebugEvent(event,level,detail,category) {
     if(!debugState.enabled) return;
     debugState.events.unshift({at:new Date().toISOString(),category:category||(/image/i.test(event)?"images":/route-b|playback|cenc|mse|video/i.test(event)?"playback":/request|network|http/i.test(event)?"network":"ui"),event:String(event||"event"),level:level||"info",detail:debugRedact(detail||{},"",0)});
     if(debugState.events.length>DEBUG_EVENT_LIMIT) debugState.events.length=DEBUG_EVENT_LIMIT;
-    if($("#debug-drawer")&&!$("#debug-drawer").hidden) void renderDebugPanel();
+    const drawer=$("#debug-drawer");
+    if(drawer && !drawer.hidden && !debugRenderDebounce) {
+      debugRenderDebounce=window.setTimeout(() => {
+        debugRenderDebounce=0;
+        // Background events redraw locally only; server diagnostics are fetched on demand.
+        void renderDebugPanel(false);
+      }, 450);
+    }
   }
 
-  function applyDebugMode(enabled) {
+  function applyDebugMode(enabled, syncInput) {
     debugState.enabled=!!enabled;
     if($("#debug-toggle-button")) $("#debug-toggle-button").hidden=!debugState.enabled;
     if($("#watch-debug-button")) $("#watch-debug-button").hidden=!debugState.enabled;
-    if($("#debug-mode-enabled")) $("#debug-mode-enabled").checked=debugState.enabled;
+    const settingsDialog=$("#settings-dialog");
+    const shouldSyncInput=syncInput===true || !settingsDialog || !settingsDialog.open;
+    if(shouldSyncInput && $("#debug-mode-enabled")) $("#debug-mode-enabled").checked=debugState.enabled;
     if(document.body&&document.body.classList) document.body.classList.toggle("debug-enabled",debugState.enabled);
     if(!debugState.enabled) {
       debugState.events=[];
@@ -281,11 +353,14 @@
     return ["# 贝小果 Debug 诊断报告","","生成时间："+report.generated_at,"","## 浏览器 / 播放器","",JSON.stringify(report.browser,null,2),"","## 图片失败",JSON.stringify(report.image_failures,null,2),"","## 前端事件",JSON.stringify(report.local_events,null,2),"","## N1 服务端",JSON.stringify(report.server_report,null,2)].join("\n");
   }
 
-  async function renderDebugPanel() {
+  async function renderDebugPanel(refreshServer) {
     const output=$("#debug-output"); if(!output||!debugState.enabled)return;
     const id=++debugState.renderID,tab=debugState.tab;
     if($("#debug-summary"))$("#debug-summary").textContent="前端事件 "+debugState.events.length+" · 图片失败 "+debugState.images.size;
-    if(tab==="overview"||tab==="server"){try{await fetchDebugServerReport();}catch(e){debugState.server={error:String(e&&e.message||e)};}}
+    if(refreshServer!==false && (tab==="overview"||tab==="server"||tab==="images")) {
+      try { await fetchDebugServerReport(); }
+      catch(e) { debugState.server={error:String(e&&e.message||e)}; }
+    }
     if(id!==debugState.renderID||$("#debug-drawer").hidden)return;
     let value;
     if(tab==="overview")value={browser:browserSnapshot(),recent_events:debugState.events.slice(0,80),recent_image_failures:Array.from(debugState.images.values()).slice(-25),server:debugState.server};
@@ -303,7 +378,7 @@
     drawer.hidden=false;
     if(typeof drawer.showModal==="function"&&!drawer.open) drawer.showModal();
     drawer.querySelectorAll("[data-debug-tab]").forEach(b=>b.classList.toggle("active",b.dataset.debugTab===debugState.tab));
-    void renderDebugPanel();
+    void renderDebugPanel(true);
   }
 
   function closeDebugDrawer() {

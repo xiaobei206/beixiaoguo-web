@@ -2448,8 +2448,10 @@
     const prefs=savePlaybackPreferences({speed:Number($("#pref-speed").value)});
     state.playback.speed=prefs.speed;
     const video=$("#web-player");
-    if(video) video.playbackRate=state.playback.temporaryBoost?2:prefs.speed;
-    syncPlaybackStatus();
+    if(video) {
+      video.playbackRate=state.playback.temporaryBoost?2:prefs.speed;
+      syncPlaybackStatus();
+    }
     showToast("默认倍速已保存为 "+prefs.speed+"×");
   });
   $("#pref-autoplay-next").addEventListener("change", () => {

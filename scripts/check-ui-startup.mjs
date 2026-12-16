@@ -456,18 +456,19 @@ assert.doesNotMatch(source, /上滑下一集|下滑上一集|临时 2× 倍速/,
 assert.match(source, /function handleGridImageError/, "Catalogue images must have an automatic recovery handler");
 assert.match(source, /data-original-src=/, "Catalogue cards must keep the original image URL for retry");
 assert.match(source, /_bxg_retry=/, "A failed image must be retried with a fresh browser cache key");
-assert.match(source, /image\.replaceWith\(placeholder\)/, "A twice-failed image must show the standard placeholder instead of a broken-image icon");
+assert.match(source, /const delay = attempts === 0 \? 1200 : 2800/, "Image retries must respect the queue Retry-After delay");
+assert.match(source, /image\.replaceWith\(placeholder\)/, "An image that exhausts both retries must show the standard placeholder instead of a broken-image icon");
 const imageErrorHandler = documentListeners.get("error")?.[0];
 assert.equal(typeof imageErrorHandler, "function", "The document must capture load errors for all page images");
 let imageFallback = null;
 imageErrorHandler({
   target: {
     tagName: "IMG",
-    dataset: { retryCount: "1", originalSrc: "/api/v1/images/0123456789abcdef0123456789abcdef" },
+    dataset: { retryCount: "2", originalSrc: "/api/v1/images/0123456789abcdef0123456789abcdef" },
     replaceWith(value) { imageFallback = value; }
   }
 });
-assert.equal(imageFallback?.className, "poster-placeholder", "A second image failure must replace the broken image with a placeholder");
+assert.equal(imageFallback?.className, "poster-placeholder", "An image failure after both retries must replace the broken image with a placeholder");
 
 const installClick = listeners.get("#install-app-button")?.get("click");
 assert.equal(typeof installClick, "function", "Home page must expose an install/add-to-home-screen action");

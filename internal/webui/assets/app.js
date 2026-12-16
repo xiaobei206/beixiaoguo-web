@@ -389,20 +389,60 @@
   }
 
   async function copyDebugReport() {
-    const text=buildDebugReport(false);
-    try {
-      const nav=window.navigator||{};
-      if(nav.clipboard&&nav.clipboard.writeText)await nav.clipboard.writeText(text);
-      else {const area=document.createElement("textarea");area.value=text;area.style.position="fixed";document.body.appendChild(area);area.select();const ok=document.execCommand&&document.execCommand("copy");area.remove();if(!ok)throw new Error("剪贴板不可用");}
-      showToast("Debug 报告已复制");
-    } catch(e){showToast("复制失败，请导出 TXT："+String(e&&e.message||e));}
+    // Keep legacy clipboard access in the click gesture and place the fallback
+    // textarea inside the open modal dialog (body is inert behind showModal()).
+    const text=buildDebugReport(true);
+    let copied=false;
+    const nav=window.navigator||{};
+    if(window.isSecureContext && nav.clipboard && typeof nav.clipboard.writeText==="function") {
+      try {
+        await nav.clipboard.writeText(text);
+        copied=true;
+      } catch (_) {}
+    }
+    if(!copied) {
+      const drawer=$("#debug-drawer");
+      const host=(drawer&&drawer.open)?drawer:document.body;
+      const area=document.createElement("textarea");
+      area.value=text;
+      area.setAttribute("readonly","");
+      area.style.cssText="position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;z-index:2147483647;";
+      host.appendChild(area);
+      try {
+        area.focus({preventScroll:true});
+        area.select();
+        area.setSelectionRange(0,text.length);
+        copied=!!(document.execCommand&&document.execCommand("copy"));
+      } catch (_) {
+        copied=false;
+      } finally {
+        area.remove();
+      }
+    }
+    const button=$("#debug-copy");
+    if(copied) {
+      if(button) {
+        const old=button.textContent;
+        button.textContent="已复制 ✓";
+        window.setTimeout(()=>{button.textContent=old;},1800);
+      }
+      if($("#debug-summary"))$("#debug-summary").textContent="报告已复制到剪贴板（"+formatBytes(text.length)+"）";
+      showToast("Debug 报告已复制到剪贴板");
+    } else {
+      if($("#debug-summary"))$("#debug-summary").textContent="浏览器未允许复制；请使用「导出 MD」或「导出 TXT」";
+      showToast("复制失败或被浏览器限制，请点击「导出 MD」或「导出 TXT」");
+    }
   }
 
   function exportDebugReport(markdown) {
     const blob=new Blob([buildDebugReport(!!markdown)],{type:markdown?"text/markdown;charset=utf-8":"text/plain;charset=utf-8"});
     const url=URL.createObjectURL(blob),a=document.createElement("a");
-    a.href=url;a.download="beixiaoguo-debug-"+new Date().toISOString().replace(/[:.]/g,"-")+(markdown?".md":".txt");a.style.display="none";
-    document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+    a.href=url;
+    a.download="beixiaoguo-debug-"+new Date().toISOString().replace(/[:.]/g,"-")+(markdown?".md":".txt");
+    a.style.display="none";
+    document.body.appendChild(a);a.click();a.remove();
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+    showToast(markdown?"已导出 Debug Markdown 报告":"已导出 Debug TXT 报告");
   }
 
   async function clearDebugReport() {
@@ -479,26 +519,30 @@
   }
 
   function renderSettingsLive(data) {
-    const status = data.preheat || {};
-    const cache = data.cache || {};
-    const started = status.started_at ? new Date(status.started_at).toLocaleString() : "尚未运行";
-    const next = status.next_run_at ? new Date(status.next_run_at).toLocaleString() : "等待调度";
-    const preheatText = [
-      "预热状态：" + (status.running ? "运行中 · " + (status.phase || "") + (status.current ? " · " + status.current : "") : (status.phase || "空闲")),
-      "目录 API：" + (status.api_pages || 0) + " 页 · 作品条目 " + (status.items_ready || 0),
-      "封面：" + (status.images_done || 0) + " / " + (status.images_total || 0) + " · 失败 " + (status.images_failed || 0),
-      "API 失败/超时：" + (status.api_failed || 0) + " · 跳过轮次：" + (status.skipped || 0),
-      "上次开始：" + started,
-      "下次计划：" + next,
-      "结果：" + (status.last_result || "等待首次预热"),
+    const status=data.preheat||{};
+    const cache=data.cache||{};
+    const converter=cache.heic_converter||{};
+    const started=status.started_at?new Date(status.started_at).toLocaleString():"尚未运行";
+    const next=status.next_run_at?new Date(status.next_run_at).toLocaleString():"等待调度";
+    const preheatText=[
+      "预热状态："+(status.running?"运行中 · "+(status.phase||"")+(status.current?" · "+status.current:""):(status.phase||"空闲")),
+      "目录 API："+(status.api_pages||0)+" 页 · 作品条目 "+(status.items_ready||0),
+      "封面："+(status.images_done||0)+" / "+(status.images_total||0)+" · 失败 "+(status.images_failed||0),
+      "API 失败/超时："+(status.api_failed||0)+" · 跳过轮次："+(status.skipped||0),
+      "上次开始："+started,
+      "下次计划："+next,
+      "结果："+(status.last_result||"等待首次预热"),
       "",
-      "图片 RAM：" + formatBytes(cache.image_ram_bytes) + " / " + formatBytes(cache.image_ram_limit_bytes) + " · " + (cache.image_ram_entries || 0) + " 张",
-      "图片闪存：" + formatBytes(cache.image_disk_bytes) + " / " + formatBytes(cache.image_disk_limit_bytes) + " · " + (cache.image_disk_entries || 0) + " 张",
-      "API RAM：" + formatBytes(cache.api_bytes) + " · " + (cache.api_entries || 0) + " 条"
+      "图片 RAM："+formatBytes(cache.image_ram_bytes)+" / "+formatBytes(cache.image_ram_limit_bytes)+" · "+(cache.image_ram_entries||0)+" 张",
+      "图片闪存："+formatBytes(cache.image_disk_bytes)+" / "+formatBytes(cache.image_disk_limit_bytes)+" · "+(cache.image_disk_entries||0)+" 张"+
+        (cache.image_disk_free_bytes?"（文件系统剩余 "+formatBytes(cache.image_disk_free_bytes)+"）":""),
+      "API RAM："+formatBytes(cache.api_bytes)+" · "+(cache.api_entries||0)+" 条",
+      "HEIC 转码工具："+(converter.available?("检测到 "+converter.tool+" · "+(converter.path||"路径未知")+"（解码支持需实测）"):"未检测到 heif-convert / ffmpeg / ImageMagick")
     ];
-    preheatText.push("", "Debug 诊断：" + ((data.settings || {}).debug_enabled ? "已开启 · RAM 环形日志" : "已关闭"));
-    $("#settings-live").textContent = preheatText.join("\n");
-    if(data.settings)applyDebugMode(data.settings.debug_enabled);
+    preheatText.push("","Debug 诊断："+((data.settings||{}).debug_enabled?"已开启 · RAM 环形日志":"已关闭"));
+    $("#settings-live").textContent=preheatText.join("\n");
+    // Polling is status-only: it must not overwrite the user's unsaved checkbox.
+    if(data.settings)applyDebugMode(data.settings.debug_enabled,false);
   }
 
   async function refreshSettings(fillForm) {
@@ -513,6 +557,7 @@
     $("#settings-live").textContent = "正在读取缓存状态…";
     try {
       await refreshSettings(true);
+      fillLocalPreferencesForm();
       window.clearInterval(settingsRefreshTimer);
       settingsRefreshTimer = window.setInterval(() => {
         if (dialog.open) refreshSettings(false).catch(() => {});
@@ -2347,7 +2392,7 @@
   $("#debug-close").addEventListener("click",closeDebugDrawer);
   $("#debug-drawer").addEventListener("close",()=>{$("#debug-drawer").hidden=true;});
   $("#debug-drawer").addEventListener("click",(event)=>{if(event.target===$("#debug-drawer"))closeDebugDrawer();});
-  $("#debug-refresh").addEventListener("click",()=>{void renderDebugPanel();});
+  $("#debug-refresh").addEventListener("click",()=>{void renderDebugPanel(true);});
   $("#debug-copy").addEventListener("click",()=>{void copyDebugReport();});
   $("#debug-export-txt").addEventListener("click",()=>exportDebugReport(false));
   $("#debug-export-md").addEventListener("click",()=>exportDebugReport(true));

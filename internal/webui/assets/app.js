@@ -1691,7 +1691,7 @@
       const fav = state.favorites.some((entry) => entry.id === id);
       $("#detail-dialog").classList.add("watch-mode");
       if(document.body&&document.body.classList) document.body.classList.add("in-watch-view");
-      state.playback = {seriesId:id,seriesTitle:title,seriesCover:cover,seriesArtworkDataURL:"",episodes:episodes,index:-1,quality:"best",speed:1,requestId:0,temporaryBoost:false};
+      state.playback = {seriesId:id,seriesTitle:title,seriesCover:cover,seriesArtworkDataURL:"",episodes:episodes,index:-1,quality:playbackPrefs.quality,speed:playbackPrefs.speed,requestId:0,temporaryBoost:false};
       const explicitEpisodeIndex = requestedEpisode > 0 ? episodes.findIndex((ep,index) =>
         ep && ep.playable !== false && ep.id && Number(ep.number || index + 1) === requestedEpisode
       ) : -1;
@@ -1804,13 +1804,16 @@
       });
       $("#player-speed").addEventListener("change", (event) => {
         state.playback.speed = Number(event.target.value) || 1;
+        savePlaybackPreferences({speed:state.playback.speed});
         $("#web-player").playbackRate = state.playback.temporaryBoost ? 2 : state.playback.speed;
         syncPlaybackStatus();
       });
       $("#player-quality").addEventListener("change", () => {
         const video = $("#web-player");
         const position = Number.isFinite(video.currentTime) ? video.currentTime : 0;
-        startPlayback(state.playback.index, $("#player-quality").value, position);
+        const quality = $("#player-quality").value;
+        if(ALLOWED_DEFAULT_QUALITIES.includes(quality)) savePlaybackPreferences({quality});
+        startPlayback(state.playback.index, quality, position);
       });
       const video = $("#web-player");
       video.addEventListener("playing", () => {
@@ -1837,9 +1840,11 @@
         setMediaSessionPlaybackState("paused");
         if (state.playback.index >= 0) {
           const next = findPlayableEpisode(state.playback.index, 1);
-          if (next >= 0) {
+          if (next >= 0 && playbackPrefs.autoplayNext) {
             showToast("本集播放完毕，自动播放下一集");
             playEpisodeAt(next);
+          } else if (next >= 0) {
+            $("#playback-status").textContent = "本集已结束 · 自动连播已关闭";
           } else {
             $("#playback-status").textContent = "本剧已播放完毕";
           }
@@ -2431,6 +2436,105 @@
       button.disabled = false;
     }
   });
+  $("#pref-quality").addEventListener("change", () => {
+    const prefs=savePlaybackPreferences({quality:$("#pref-quality").value});
+    state.playback.quality=prefs.quality;
+    showToast("默认画质已保存："+prefs.quality);
+  });
+  $("#pref-speed").addEventListener("change", () => {
+    const prefs=savePlaybackPreferences({speed:Number($("#pref-speed").value)});
+    state.playback.speed=prefs.speed;
+    const video=$("#web-player");
+    if(video) video.playbackRate=state.playback.temporaryBoost?2:prefs.speed;
+    syncPlaybackStatus();
+    showToast("默认倍速已保存为 "+prefs.speed+"×");
+  });
+  $("#pref-autoplay-next").addEventListener("change", () => {
+    const prefs=savePlaybackPreferences({autoplayNext:$("#pref-autoplay-next").checked});
+    showToast(prefs.autoplayNext?"已开启自动连播":"已关闭自动连播");
+  });
+
+  const cacheScopeLabels={
+    images_ram:"图片 RAM 缓存",
+    images_disk:"图片闪存缓存",
+    images_all:"全部图片缓存（RAM + 闪存）",
+    api:"API 文字缓存",
+    all:"全部 N1 缓存（图片 + API）"
+  };
+  document.querySelectorAll("[data-clear-cache]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const scope=button.dataset.clearCache;
+      const label=cacheScopeLabels[scope]||scope;
+      if(!window.confirm("确定清空「"+label+"」？不会删除浏览器收藏或本机播放进度。"))return;
+      button.disabled=true;
+      try {
+        const result=await request("/api/v1/cache/clear",{
+          method:"POST",
+          headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({scope})
+        });
+        renderSettingsLive(result);
+        await refreshSettings(false);
+        showToast("已清空"+label);
+      } catch(error) {
+        showToast(error.message||("清理"+label+"失败；请刷新缓存状态核对"));
+      } finally {
+        button.disabled=false;
+      }
+    });
+  });
+
+  $("#preheat-stop").addEventListener("click", async () => {
+    const button=$("#preheat-stop");
+    button.disabled=true;
+    try {
+      const result=await request("/api/v1/preheat/stop",{method:"POST"});
+      await refreshSettings(false);
+      showToast(result.stopped?"已发送停止当前预热指令":"当前没有运行中的预热任务");
+    } catch(error) {
+      showToast(error.message||"停止预热失败");
+    } finally {
+      button.disabled=false;
+    }
+  });
+
+  $("#settings-open-debug").addEventListener("click", () => {
+    if(!debugState.enabled) {
+      showToast("请先勾选「启用 Debug 诊断模式」并保存 N1 参数");
+      return;
+    }
+    $("#settings-dialog").close();
+    openDebugDrawer("overview");
+  });
+
+  $("#settings-restore-defaults").addEventListener("click", () => {
+    fillSettingsForm({
+      preheat_enabled:true, preheat_on_startup:true, preheat_hourly:true,
+      preheat_items:100, idle_seconds:180,
+      image_ram_mib:224, image_disk_gib:4,
+      image_ram_idle_hours:168, image_disk_retention_days:90,
+      api_ram_mib:64, api_max_entries:4096, debug_enabled:false
+    });
+    showToast("已填入默认 N1 参数；点击「保存 N1 参数」生效");
+  });
+
+  $("#clear-local-view-cache").addEventListener("click", () => {
+    state.viewCache=Object.create(null);
+    state.activeViewKey="";
+    showToast("已清空本机页面列表记忆缓存");
+  });
+  $("#clear-local-progress").addEventListener("click", () => {
+    if(!window.confirm("清空此浏览器的续播集数与播放进度？收藏列表会保留。"))return;
+    try {
+      Object.keys(localStorage).forEach((key) => {
+        if(key.startsWith("beixiaoguo.progress:")||key.startsWith("beixiaoguo.last-episode:")) localStorage.removeItem(key);
+      });
+      showToast("已清空本机观看进度，收藏已保留");
+    } catch (_) {
+      showToast("本机存储清理失败");
+    }
+  });
+
   $("#reset-anonymous-device").addEventListener("click", async () => {
     const button = $("#reset-anonymous-device");
     const status = $("#identity-reset-status");

@@ -29,6 +29,7 @@
       <div class="topbar-actions">
         <span class="lan-pill"><span></span> 家庭局域网</span>
         <button id="install-app-button" class="install-button" type="button" aria-label="添加贝小果到桌面">⇧ 添加到桌面</button>
+        <button id="debug-toggle-button" class="settings-button debug-toggle-button" type="button" aria-label="打开 Debug 诊断面板" hidden>🐞 Debug</button>
         <button id="settings-button" class="settings-button" type="button" aria-label="缓存与预热设置">⚙ 设置</button>
       </div>
     </header>
@@ -120,6 +121,11 @@
         <p class="settings-hint">默认由 N1 代理 Range 并解密；Route B 会让当前浏览器直接从上游读取 Range，由本机 WASM 解密并用双轨 MSE 播放。Route B 需要上游 CDN 允许浏览器跨域读取 Range；若此设备或分集不兼容，可随时切回 N1 兼容代理。设置只保存在当前浏览器，下一集起生效。</p>
       </section>
       <form id="settings-form" class="settings-form">
+        <section class="settings-section debug-settings-section">
+          <h3>全局 Debug 诊断</h3>
+          <label class="settings-check"><input id="debug-mode-enabled" type="checkbox"> 启用 Debug 诊断模式</label>
+          <p class="settings-hint">启用后会收集最近 400 条 N1 API/网络事件、300 条图片代理事件，以及当前浏览器的播放、CENC、Route B/MSE、图片失败与缓冲区状态。支持复制报告、导出 TXT/MD 和清空记录。密钥、签名参数和完整媒体 URL 会脱敏；服务端日志仅保存在 RAM，不写入闪存。</p>
+        </section>
         <section class="settings-section">
           <h3>自动预热</h3>
           <label class="settings-check"><input id="preheat-enabled" type="checkbox"> 启用智能预热</label>
@@ -163,6 +169,28 @@
     </div>
   </dialog>
 
+  <aside id="debug-drawer" class="debug-drawer" hidden aria-label="Debug 诊断面板">
+    <header class="debug-header">
+      <div class="debug-title-group"><strong>贝小果 · 深度诊断</strong><span id="debug-summary">Debug 已关闭</span></div>
+      <div class="debug-actions">
+        <button id="debug-refresh" type="button" class="player-action">刷新</button>
+        <button id="debug-copy" type="button" class="player-action">复制报告</button>
+        <button id="debug-export-txt" type="button" class="player-action">导出 TXT</button>
+        <button id="debug-export-md" type="button" class="player-action">导出 MD</button>
+        <button id="debug-clear" type="button" class="player-action">清空记录</button>
+        <button id="debug-close" type="button" class="player-close">收起</button>
+      </div>
+    </header>
+    <nav class="debug-tabs" aria-label="诊断类别">
+      <button type="button" class="debug-tab active" data-debug-tab="overview">概览</button>
+      <button type="button" class="debug-tab" data-debug-tab="playback">播放/CENC</button>
+      <button type="button" class="debug-tab" data-debug-tab="network">网络/API</button>
+      <button type="button" class="debug-tab" data-debug-tab="images">图片失败</button>
+      <button type="button" class="debug-tab" data-debug-tab="server">N1 服务端</button>
+      <button type="button" class="debug-tab" data-debug-tab="browser">浏览器状态</button>
+    </nav>
+    <pre id="debug-output" class="debug-output" role="log" aria-live="polite">在设置中启用 Debug 后，这里会显示详细诊断。</pre>
+  </aside>
   <button id="pip-hold-speed" class="pip-hold-speed hold-speed-button" type="button" aria-label="按住临时 2 倍速，松开恢复已设置倍速" hidden>按住 2×</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </body>

@@ -627,21 +627,151 @@ func (b *boundedImageBuffer) Write(data []byte) (int, error) {
 	return len(data), err
 }
 
-// convertHEICToJPEG is an optional last-resort path for N1 hosts with ffmpeg.
-// It keeps concurrency and output memory bounded, writes the temporary source
-// to the system temp directory (RAM-backed on the usual OpenWrt /tmp), and
-// returns only the converted JPEG bytes for the normal image cache.
+func resolveHEICExecutable(candidate string) string {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return ""
+	}
+	path, err := exec.LookPath(candidate)
+	if err != nil {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+		return ""
+	}
+	return path
+}
+
+func heicToolName(path string) string {
+	switch strings.ToLower(filepath.Base(path)) {
+	case "heif-convert":
+		return "heif-convert"
+	case "ffmpeg":
+		return "ffmpeg"
+	case "magick":
+		return "magick"
+	case "convert":
+		return "convert"
+	default:
+		return ""
+	}
+}
+
+func availableHEICConverters() []HEICConverterInfo {
+	result := make([]HEICConverterInfo, 0, 8)
+	seen := make(map[string]struct{})
+	appendCandidate := func(candidate, toolHint string) {
+		path := resolveHEICExecutable(candidate)
+		if path == "" {
+			return
+		}
+		tool := strings.ToLower(strings.TrimSpace(toolHint))
+		if tool == "" {
+			tool = heicToolName(path)
+		}
+		switch tool {
+		case "heif-convert", "ffmpeg", "magick", "convert":
+		default:
+			return
+		}
+		if _, exists := seen[path]; exists {
+			return
+		}
+		seen[path] = struct{}{}
+		result = append(result, HEICConverterInfo{Available: true, Tool: tool, Path: path})
+	}
+	if custom := strings.TrimSpace(os.Getenv("BEIXIAOGUO_HEIC_CONVERTER")); custom != "" {
+		appendCandidate(custom, "")
+	}
+	if custom := strings.TrimSpace(os.Getenv("BEIXIAOGUO_FFMPEG_BIN")); custom != "" {
+		appendCandidate(custom, "ffmpeg")
+	}
+	for _, tool := range []string{"heif-convert", "ffmpeg", "magick", "convert"} {
+		appendCandidate(filepath.Join("/opt/beixiaoguo/bin", tool), tool)
+		appendCandidate(tool, tool)
+	}
+	return result
+}
+
+// DetectHEICConverter reports an executable candidate. Presence alone does not
+// prove that a minimized build includes HEVC/HEIF decoding support.
+func DetectHEICConverter() HEICConverterInfo {
+	converters := availableHEICConverters()
+	if len(converters) == 0 {
+		return HEICConverterInfo{}
+	}
+	return converters[0]
+}
+
+func runHEICConverter(ctx context.Context, converter HEICConverterInfo, inputPath string) ([]byte, error) {
+	stderr := &boundedImageBuffer{limit: 4 << 10}
+	var jpegBytes []byte
+	switch converter.Tool {
+	case "heif-convert":
+		outputPath := inputPath + ".jpg"
+		defer os.Remove(outputPath)
+		cmd := exec.CommandContext(ctx, converter.Path, "-q", "85", inputPath, outputPath)
+		cmd.Stderr = stderr
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("heif-convert failed: %v (%s)", err, strings.TrimSpace(stderr.buffer.String()))
+		}
+		info, err := os.Stat(outputPath)
+		if err != nil {
+			return nil, err
+		}
+		if info.Size() <= 0 || info.Size() > maxImageBytes {
+			return nil, fmt.Errorf("heif-convert output exceeded image size limit")
+		}
+		jpegBytes, err = os.ReadFile(outputPath)
+		if err != nil {
+			return nil, err
+		}
+	case "ffmpeg":
+		out := &boundedImageBuffer{limit: maxImageBytes}
+		cmd := exec.CommandContext(ctx, converter.Path,
+			"-hide_banner", "-loglevel", "error", "-nostdin",
+			"-i", inputPath, "-frames:v", "1", "-an", "-sn", "-dn",
+			"-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1")
+		cmd.Stdout = out
+		cmd.Stderr = stderr
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("ffmpeg failed: %v (%s)", err, strings.TrimSpace(stderr.buffer.String()))
+		}
+		if out.overflow {
+			return nil, fmt.Errorf("ffmpeg output exceeded image size limit")
+		}
+		jpegBytes = append([]byte(nil), out.buffer.Bytes()...)
+	case "magick", "convert":
+		out := &boundedImageBuffer{limit: maxImageBytes}
+		cmd := exec.CommandContext(ctx, converter.Path, inputPath, "-quality", "85", "jpeg:-")
+		cmd.Stdout = out
+		cmd.Stderr = stderr
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("%s failed: %v (%s)", converter.Tool, err, strings.TrimSpace(stderr.buffer.String()))
+		}
+		if out.overflow {
+			return nil, fmt.Errorf("%s output exceeded image size limit", converter.Tool)
+		}
+		jpegBytes = append([]byte(nil), out.buffer.Bytes()...)
+	default:
+		return nil, fmt.Errorf("unsupported HEIC converter")
+	}
+	if !hasJPEGSignature(jpegBytes) || len(jpegBytes) > maxImageBytes {
+		return nil, fmt.Errorf("%s did not produce a valid JPEG", converter.Tool)
+	}
+	return append([]byte(nil), jpegBytes...), nil
+}
+
+// convertHEICToJPEG tries installed converters in priority order. Input/output
+// size, concurrency and wall-clock time are bounded to protect the small N1.
 func convertHEICToJPEG(ctx context.Context, heicBytes []byte) ([]byte, error) {
 	if len(heicBytes) == 0 || len(heicBytes) > maxImageBytes {
 		return nil, fmt.Errorf("HEIC input size is invalid")
 	}
-	ffmpegBin := strings.TrimSpace(os.Getenv("BEIXIAOGUO_FFMPEG_BIN"))
-	if ffmpegBin == "" {
-		var err error
-		ffmpegBin, err = exec.LookPath("ffmpeg")
-		if err != nil {
-			return nil, err
-		}
+	converters := availableHEICConverters()
+	if len(converters) == 0 {
+		return nil, fmt.Errorf("no HEIC converter executable found (heif-convert, ffmpeg, magick, convert)")
 	}
 	select {
 	case heicConvertSlots <- struct{}{}:
@@ -653,8 +783,8 @@ func convertHEICToJPEG(ctx context.Context, heicBytes []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
+	inputPath := tmp.Name()
+	defer os.Remove(inputPath)
 	if _, err := tmp.Write(heicBytes); err != nil {
 		_ = tmp.Close()
 		return nil, err
@@ -663,23 +793,20 @@ func convertHEICToJPEG(ctx context.Context, heicBytes []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	convCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	convCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(convCtx, ffmpegBin,
-		"-hide_banner", "-loglevel", "error", "-nostdin",
-		"-i", tmpPath, "-frames:v", "1", "-an", "-sn", "-dn",
-		"-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1",
-	)
-	out := &boundedImageBuffer{limit: maxImageBytes}
-	cmd.Stdout = out
-	cmd.Stderr = io.Discard
-	if err := cmd.Run(); err != nil {
-		return nil, err
+	failures := make([]string, 0, len(converters))
+	for _, converter := range converters {
+		jpegBytes, conversionErr := runHEICConverter(convCtx, converter, inputPath)
+		if conversionErr == nil {
+			return jpegBytes, nil
+		}
+		failures = append(failures, converter.Tool+": "+conversionErr.Error())
+		if convCtx.Err() != nil {
+			break
+		}
 	}
-	if out.overflow || !hasJPEGSignature(out.buffer.Bytes()) {
-		return nil, fmt.Errorf("ffmpeg did not produce a bounded valid JPEG")
-	}
-	return append([]byte(nil), out.buffer.Bytes()...), nil
+	return nil, fmt.Errorf("all detected HEIC converters failed: %s", strings.Join(failures, "; "))
 }
 
 var errImageQueueFull = errors.New("image proxy request queue is full")
@@ -762,7 +889,7 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 		// initial suffix-based candidates cannot know to request a JPEG rendition.
 		// Only after the bytes are confirmed HEIC/HEIF do we try these two known
 		// official hosts, and we never forward the original query signature.
-		for _, targetHost := range []string{"p3-novel.byteimg.com", "p6-novel.byteimg.com"} {
+		for _, targetHost := range []string{"p3-novel.byteimg.com", "p6-novel.byteimg.com", "p9-novel.byteimg.com"} {
 			rescueURL, ok := officialJPEGVariantForHost(raw, targetHost, true)
 			if !ok {
 				continue

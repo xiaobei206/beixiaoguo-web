@@ -327,7 +327,7 @@
   }
 
   async function recoverImageFromSeries(image,oldSource,placeholder) {
-    const id=image.dataset.seriesId||(image.closest(".series-card")&&image.closest(".series-card").dataset.id)||"";
+    const id=image.dataset.seriesId||(image.closest?.(".series-card")?.dataset.id)||"";
     if(!id||image.dataset.seriesRefreshTried==="1")return;
     image.dataset.seriesRefreshTried="1";
     try {
@@ -430,16 +430,26 @@
     const attempts=Number(image.dataset.retryCount)||0;
     const source=image.dataset.originalSrc||image.getAttribute("src")||image.src||"";
     recordDebugEvent("image.load-error","warn",{title:image.alt||"",source:debugPath(source),attempts,natural_width:image.naturalWidth||0,natural_height:image.naturalHeight||0,series_id:image.dataset.seriesId||(image.closest(".series-card")&&image.closest(".series-card").dataset.id)||""},"images");
-    if(attempts<2&&source){
-      image.dataset.originalSrc=source;image.dataset.retryCount=String(attempts+1);
-      const separator=source.includes("?")?"&":"?",delay=attempts===0?1200:2800;
-      window.setTimeout(()=>{if(image.isConnected)image.src=source+separator+"_bxg_retry="+(attempts+1)+"_"+Date.now();},delay);
+    if (attempts < 2 && source) {
+      image.dataset.originalSrc = source;
+      image.dataset.retryCount = String(attempts + 1);
+      const separator = source.includes("?") ? "&" : "?";
+      // Keep the first retry short and the second past Retry-After: 2.
+      const delay = attempts === 0 ? 1200 : 2800;
+      window.setTimeout(() => {
+        if (!image.isConnected) return;
+        image.src = source + separator + "_bxg_retry=" + (attempts + 1) + "_" + Date.now();
+      }, delay);
       return;
     }
-    const placeholder=document.createElement("div");placeholder.className="poster-placeholder";placeholder.textContent="贝";placeholder.setAttribute("aria-label","封面加载失败");
-    image.dataset.bxgRecoveryBusy="1";image.replaceWith(placeholder);
-    void probeFailedImage(source,image.alt,attempts);
-    void recoverImageFromSeries(image,source,placeholder);
+    const placeholder = document.createElement("div");
+    placeholder.className = "poster-placeholder";
+    placeholder.textContent = "贝";
+    placeholder.setAttribute("aria-label", "封面加载失败");
+    image.dataset.bxgRecoveryBusy = "1";
+    image.replaceWith(placeholder);
+    void probeFailedImage(source, image.alt, attempts);
+    void recoverImageFromSeries(image, source, placeholder);
   }
 
   function renderCards(items, append) {

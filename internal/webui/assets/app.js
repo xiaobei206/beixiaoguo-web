@@ -1464,37 +1464,49 @@
       const title = series.title || "贝小果短剧";
       const cover = safeImage(series.cover_url || series.coverUrl);
       const fav = state.favorites.some((entry) => entry.id === id);
+      $("#detail-dialog").classList.add("watch-mode");
+      document.body.classList.add("in-watch-view");
       state.playback = {seriesId:id,seriesTitle:title,seriesCover:cover,seriesArtworkDataURL:"",episodes:episodes,index:-1,quality:"best",speed:1,requestId:0,temporaryBoost:false};
       body.innerHTML =
-        '<div class="detail-hero">' +
-        (cover ? '<img src="' + escapeHTML(cover) + '" alt="">' : '<div class="poster-placeholder detail-placeholder">贝</div>') +
-        '<div class="detail-copy"><div class="detail-meta">' + escapeHTML(series.right_text || series.subtitles || "贝小果片库") + '</div>' +
-        '<h2>' + escapeHTML(title) + '</h2>' +
-        '<div class="detail-meta">' + escapeHTML(episodes.length + " 集") + '</div>' +
-        '<p>' + escapeHTML(series.description || "暂无简介") + '</p>' +
-        '<button id="favorite-toggle" class="load-more" type="button">' + (fav ? "♥ 已收藏" : "♡ 收藏这部剧") + '</button></div></div>' +
-        '<section id="season-section" class="season-section"' + (hasMultiSeason ? "" : " hidden") + '><div class="season-header"><h3 class="season-heading">选择季数</h3><span id="season-count" class="detail-meta">' + (hasMultiSeason ? "正在载入…" : "") + '</span></div><div id="season-list" class="season-list">' + (hasMultiSeason ? '<span class="season-loading">正在载入全部季…</span>' : "") + '</div></section>' +
-        '<section id="playback-panel" class="playback-panel" hidden>' +
-        '<div class="player-toolbar"><span id="player-caption">正在准备播放…</span>' +
-        '<label class="quality-control">画质 <select id="player-quality" aria-label="播放画质"><option value="best">自动</option></select></label>' +
-        '<label class="quality-control">倍速 <select id="player-speed" aria-label="播放速度">' +
-        '<option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option>' +
-        '<option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>' +
-        '<option value="2.5">2.5×</option><option value="3">3×</option></select></label>' +
-        '' +
-        '<button id="player-cast" class="player-action" type="button" title="接力到其他设备">接力</button>' +
-        '<button id="player-pip" class="player-action" type="button" hidden>画中画</button>' +
-        '<button id="player-web-fullscreen" class="player-action" type="button" aria-pressed="false">网页全屏</button>' +
-        '<button id="player-fullscreen" class="player-action" type="button">系统全屏</button>' +
-        '<button id="player-close" class="player-close" type="button">收起</button></div>' +
-        '<div id="player-stage" class="player-stage"><video id="web-player" controls playsinline webkit-playsinline disableRemotePlayback x-webkit-airplay="deny" preload="metadata"></video>' +
-        '' +
-        '</div>' +
-        '<div class="player-nav"><button id="player-prev" type="button">上一集</button><button id="player-next" type="button">下一集</button></div>' +
-        '<div id="playback-status" class="playback-status" role="status">选择集数开始播放</div></section>' +
-        '<h3 class="episode-heading">选集</h3><div class="episode-grid">' +
-        episodes.map((ep) => '<button class="episode-chip" type="button" data-episode-id="' + escapeHTML(ep.id) + '" data-episode-number="' + escapeHTML(ep.number || "") + '"' + (ep.playable === false ? ' disabled title="当前分集不可播放"' : '') + '>' + escapeHTML("第 " + (ep.number || "") + " 集") + '</button>').join("") +
-        '</div><div class="player-note">支持 0.5–3 倍速、按住临时 2×、上下滑切集和自动连播。视频仍由 N1 按需读取与解密；接力只发送剧集、集数和播放进度。</div>';
+        '<div class="watch-page">' +
+          '<header class="watch-topbar"><div class="watch-topbar-title"><h2 id="watch-title">' + escapeHTML(title) + '</h2>' +
+          '<span id="watch-subtitle" class="detail-meta">' + escapeHTML((series.right_text || series.subtitles || "贝小果片库") + " · " + episodes.length + " 集") + '</span></div>' +
+          '<button id="favorite-toggle" class="player-action watch-favorite" type="button">' + (fav ? "♥ 已收藏" : "♡ 收藏") + '</button></header>' +
+          '<div class="watch-layout">' +
+            '<section class="watch-stage-col">' +
+              '<section id="playback-panel" class="playback-panel">' +
+                '<div class="player-toolbar"><span id="player-caption">' + escapeHTML(title + " · 选择剧集") + '</span>' +
+                '<label class="quality-control">画质 <select id="player-quality" aria-label="画质"><option value="best">自动</option></select></label>' +
+                '<label class="quality-control">倍速 <select id="player-speed" aria-label="播放速度">' +
+                '<option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option>' +
+                '<option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>' +
+                '<option value="2.5">2.5×</option><option value="3">3×</option></select></label>' +
+                '<button id="player-cast" class="player-action" type="button" title="接力到其他设备">接力</button>' +
+                '<button id="player-pip" class="player-action" type="button" hidden>画中画</button>' +
+                '<button id="player-web-fullscreen" class="player-action" type="button" aria-pressed="false">网页全屏</button>' +
+                '<button id="player-fullscreen" class="player-action" type="button">系统全屏</button>' +
+                '<button id="player-close" class="player-close" type="button">返回片库</button></div>' +
+                '<div id="player-stage" class="player-stage">' +
+                  '<video id="web-player" controls playsinline webkit-playsinline disableRemotePlayback x-webkit-airplay="deny" preload="metadata"' +
+                  (cover ? ' poster="' + escapeHTML(cover) + '"' : '') + '></video>' +
+                  '<button id="player-idle-overlay" class="player-idle-overlay" type="button"' + (episodes.length ? "" : " disabled") + '>选择集数，立即开始播放</button>' +
+                '</div>' +
+                '<div class="player-nav"><button id="player-prev" type="button">上一集</button><button id="player-next" type="button">下一集</button></div>' +
+                '<div id="playback-status" class="playback-status" role="status">选择集数开始播放</div>' +
+              '</section>' +
+            '</section>' +
+            '<aside class="watch-sidebar">' +
+              '<div class="detail-hero watch-series-card">' +
+                (cover ? '<img data-series-id="' + escapeHTML(id) + '" data-original-src="' + escapeHTML(cover) + '" src="' + escapeHTML(cover) + '" alt="' + escapeHTML(title) + '">' : '<div class="poster-placeholder detail-placeholder">贝</div>') +
+                '<div class="detail-copy"><div class="detail-meta">' + escapeHTML(series.right_text || series.subtitles || "贝小果片库") + '</div>' +
+                '<h2>' + escapeHTML(title) + '</h2><p>' + escapeHTML(series.description || "暂无简介") + '</p></div></div>' +
+              '<section id="season-section" class="season-section"' + (hasMultiSeason ? "" : " hidden") + '><div class="season-header"><h3 class="season-heading">选择季数</h3><span id="season-count" class="detail-meta">' + (hasMultiSeason ? "正在载入…" : "") + '</span></div><div id="season-list" class="season-list">' + (hasMultiSeason ? '<span class="season-loading">正在载入全部季…</span>' : "") + '</div></section>' +
+              '<div class="episode-panel-head"><h3 class="episode-heading">选集 <small id="watch-ep-count" class="detail-meta">' + episodes.length + ' 集</small></h3><div id="episode-range-tabs" class="episode-range-tabs" hidden></div></div>' +
+              '<div id="episode-scroll" class="episode-scroll"><div class="episode-grid"></div></div>' +
+              '<div class="watch-description"><div class="detail-meta">播放说明</div><p>支持 0.5–3 倍速、按住临时 2×、上下滑切集和自动连播。选集区域独立滚动，播放器不会被长剧集目录推走。</p></div>' +
+            '</aside>' +
+          '</div>' +
+        '</div>';
 
       const detailCoverImage = body.querySelector(".detail-hero img");
       if (detailCoverImage) {
@@ -1510,6 +1522,12 @@
         const index = episodes.findIndex((ep) => String(ep.id) === button.dataset.episodeId);
         if (index >= 0) playEpisodeAt(index);
       });
+      $("#player-idle-overlay").addEventListener("click", () => {
+        const first = findPlayableEpisode(-1, 1);
+        if (state.playback.index >= 0) startPlayback(state.playback.index, state.playback.quality, 0);
+        else if (first >= 0) playEpisodeAt(first);
+      });
+      renderEpisodeRanges(episodes, -1);
       $("#player-close").addEventListener("click", async () => {
         const panel = $("#playback-panel");
         const video = $("#web-player");
@@ -2009,6 +2027,8 @@
   $("#detail-dialog").addEventListener("close", () => {
     stopPlayback();
     setPlayerWebFullscreen(false);
+    $("#detail-dialog").classList.remove("watch-mode");
+    document.body.classList.remove("in-watch-view");
   });
   $("#detail-dialog").addEventListener("cancel", (event) => {
     const dialog = $("#detail-dialog");

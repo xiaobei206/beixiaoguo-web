@@ -171,6 +171,12 @@ func (c *diskCache) load(key string) ([]byte, string, bool) {
 		c.remove(key)
 		return nil, "", false
 	}
+	// Reject and evict legacy HEIC/HEIF entries instead of treating a cache hit
+	// as proof that the browser can decode the image.
+	if !isBrowserDecodableImageData(body, contentType) {
+		c.remove(key)
+		return nil, "", false
+	}
 	return body, contentType, true
 }
 

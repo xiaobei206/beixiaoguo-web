@@ -377,6 +377,73 @@ func TestImageFetchQueueIsBoundedAndCancelable(t *testing.T) {
 	}
 }
 
+func TestServeHTTPRefetchesLegacyHEICCacheAsJPEG(t *testing.T) {
+	for _, cacheKind := range []string{"ram", "disk"} {
+		t.Run(cacheKind, func(t *testing.T) {
+			p := New()
+			p.validate = func(*url.URL) error { return nil }
+			source := "https://p3-fqnovelpic.byteimg.com/novel-pic/2026/cover.heic~tplv-w640.heic?signature=legacy"
+			tokenURL := p.Register(source)
+			token := strings.TrimPrefix(tokenURL, "/api/v1/images/")
+			item := p.byToken[token]
+			if item == nil {
+				t.Fatal("registered image entry is missing")
+			}
+
+			legacyHEIC := []byte("0000000cftypheic")
+			jpeg := []byte{0xff, 0xd8, 0xff, 0xd9, 0x01}
+			switch cacheKind {
+			case "ram":
+				p.cacheRAM(item, legacyHEIC, "image/heic")
+			case "disk":
+				disk, err := newDiskCache(t.TempDir(), 1<<20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				disk.minFree = 0
+				p.disk = disk
+				if err := disk.store(item.sourceKey, "image/heic", legacyHEIC); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var requested []string
+			p.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requested = append(requested, req.URL.String())
+				if req.URL.Host != "p3-novel.byteimg.com" {
+					return imageResponse(req, http.StatusOK, "image/heic", legacyHEIC), nil
+				}
+				return imageResponse(req, http.StatusOK, "image/jpeg", jpeg), nil
+			})}
+
+			req := httptest.NewRequest(http.MethodGet, tokenURL, nil)
+			req.SetPathValue("token", token)
+			rec := httptest.NewRecorder()
+			p.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%q; old HEIC cache should be refreshed", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("Content-Type"); got != "image/jpeg" {
+				t.Fatalf("Content-Type=%q, want image/jpeg", got)
+			}
+			if !bytes.Equal(rec.Body.Bytes(), jpeg) {
+				t.Fatalf("body=%v, want JPEG bytes %v", rec.Body.Bytes(), jpeg)
+			}
+			if len(requested) != 1 || !strings.Contains(requested[0], "p3-novel.byteimg.com") {
+				t.Fatalf("requests=%v, want one official JPEG rendition request", requested)
+			}
+		})
+	}
+}
+
+func TestBrowserDecodableImageDataRejectsMislabeledHEIC(t *testing.T) {
+	body := []byte("0000000cftypheic")
+	if isBrowserDecodableImageData(body, "image/jpeg") {
+		t.Fatal("HEIC file signature must not be trusted when MIME incorrectly says image/jpeg")
+	}
+}
+
 func TestServeHTTPKeepsRAMImageFreshUntilIdleEviction(t *testing.T) {
 	p := New()
 	p.validate = func(*url.URL) error { return nil }

@@ -335,7 +335,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	item.lastUsed = time.Now()
 	body, contentType, etag := item.body, item.contentType, item.etag
-	fresh := len(body) > 0
+	fresh := len(body) > 0 && isBrowserDecodableImageData(body, contentType)
+	if len(body) > 0 && !fresh {
+		// Older versions may have left a browser-incompatible HEIC body in RAM.
+		// Never use it as either a fresh hit or a stale fallback.
+		body, contentType, etag = nil, "", ""
+	}
 	source := item.sourceURL
 	if parsed, err := url.Parse(source); err == nil { sourceHost = parsed.Hostname() }
 	p.mu.Unlock()
@@ -486,6 +491,21 @@ func isBrowserDecodableImage(contentType string) bool {
 		contentType != "image/heic-sequence" && contentType != "image/heif-sequence"
 }
 
+// isBrowserDecodableImageData validates both the declared MIME type and the
+// file signature. This is important for old caches whose MIME may be missing or
+// mislabeled even when their body is still HEIC/HEIF.
+func isBrowserDecodableImageData(body []byte, contentType string) bool {
+	if len(body) == 0 || !isBrowserDecodableImage(contentType) {
+		return false
+	}
+	switch sniffImageMIME(body) {
+	case "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence":
+		return false
+	default:
+		return true
+	}
+}
+
 
 var errImageQueueFull = errors.New("image proxy request queue is full")
 
@@ -495,9 +515,21 @@ func (p *Proxy) fetch(ctx context.Context, item *entry, raw string) ([]byte, str
 
 	p.mu.Lock()
 	if len(item.body) > 0 {
-		body, contentType, etag := item.body, item.contentType, item.etag
-		p.mu.Unlock()
-		return body, contentType, etag, nil
+		if isBrowserDecodableImageData(item.body, item.contentType) {
+			body, contentType, etag := item.body, item.contentType, item.etag
+			p.mu.Unlock()
+			return body, contentType, etag, nil
+		}
+		// Invalidate incompatible entries written by old builds. The persistent
+		// cache is checked independently below so a good disk rendition survives.
+		p.cacheBytes -= int64(len(item.body))
+		if p.cacheBytes < 0 {
+			p.cacheBytes = 0
+		}
+		item.body = nil
+		item.contentType = ""
+		item.etag = ""
+		item.cachedAt = time.Time{}
 	}
 	raw = item.sourceURL
 	p.mu.Unlock()

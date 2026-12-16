@@ -147,7 +147,10 @@ func (s *Server) applySettings() {
 			time.Duration(cfg.ImageDiskRetentionDays)*24*time.Hour,
 		)
 		s.images.SetDebugEnabled(cfg.DebugEnabled)
-}
+	}
+	if !cfg.DebugEnabled {
+		s.clearDebugEvents()
+	}
 	maxBytes := cfg.APIRAMMiB << 20
 	maxEntries := cfg.APIMaxEntries
 	s.cacheMu.Lock()

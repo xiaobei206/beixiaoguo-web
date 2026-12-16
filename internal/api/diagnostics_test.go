@@ -21,6 +21,24 @@ func TestDebugDiagnosticsAreDisabledByDefault(t *testing.T) {
 	if imageResponse.Code != http.StatusForbidden { t.Fatalf("debug images status=%d, want 403", imageResponse.Code) }
 }
 
+func TestApplySettingsClearsServerEventsWhenDebugDisabled(t *testing.T) {
+	settings := &settingsStore{value: defaultRuntimeSettings()}
+	cfg := settings.Get()
+	cfg.DebugEnabled = true
+	settings.value = cfg
+	s := &Server{version: "test", settings: settings, apiCache: make(map[string]cacheEntry)}
+	s.recordDebugEvent("network", "http.request", "info", map[string]any{"path": "/api/v1/health"})
+	if len(s.recentDebugEvents(10)) != 1 {
+		t.Fatal("expected one debug event before disabling")
+	}
+	cfg.DebugEnabled = false
+	settings.value = cfg
+	s.applySettings()
+	if got := len(s.recentDebugEvents(10)); got != 0 {
+		t.Fatalf("debug events after disabling = %d, want 0", got)
+	}
+}
+
 func TestDebugDiagnosticsCaptureAndClearEvents(t *testing.T) {
 	settings := &settingsStore{value: defaultRuntimeSettings()}
 	cfg := settings.Get()

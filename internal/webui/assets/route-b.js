@@ -5,15 +5,15 @@ const ROUTE_B_MOBILE = typeof navigator !== "undefined" && /iPhone|iPad|iPod|And
 export const ROUTE_B_LIMITS = Object.freeze({
   maxRequests: 32,
   maxRangeBytes: 4 * 1024 * 1024,
-  maxSingleRange: 2 * 1024 * 1024,
+  maxSingleRange: 4 * 1024 * 1024,
   maxMetadataMoovBytes: 2 * 1024 * 1024,
   mediaWindowBytes: 64 * 1024,
   maxMediaWindows: 4,
   maxSessionRequests: 8192,
-  maxSessionRangeBytes: 512 * 1024 * 1024,
+  maxSessionRangeBytes: 1024 * 1024 * 1024,
   startupGopCount: ROUTE_B_MOBILE ? 2 : 3,
-  bufferAheadSeconds: ROUTE_B_MOBILE ? 30 : 60,
-  backBufferSeconds: ROUTE_B_MOBILE ? 30 : 60
+  bufferAheadSeconds: ROUTE_B_MOBILE ? 40 : 80,
+  backBufferSeconds: ROUTE_B_MOBILE ? 30 : 90
 });
 
 let wasmRuntimePromise = null;

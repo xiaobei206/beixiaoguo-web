@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xiaobei206/beixiaoguo-web/internal/imageproxy"
 )
 
 const serverDiagnosticCapacity = 400
@@ -105,6 +107,52 @@ func (s *Server) recordHTTPDebug(r *http.Request, requestID string, started time
 		"status":capture.status, "bytes":capture.bytes, "duration_ms":time.Since(started).Milliseconds(),
 	})
 }
+func (s *Server) debugImages(w http.ResponseWriter, r *http.Request) {
+	if !s.settings.Get().DebugEnabled {
+		writeError(w, http.StatusForbidden, "DEBUG_DISABLED", "请先在设置中启用 Debug 诊断模式", "")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	limit := 100
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			limit = parsed
+		}
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 300 {
+		limit = 300
+	}
+	onlyErrors := r.URL.Query().Get("errors") == "1"
+	stats := imageproxy.CacheStats{}
+	var events []imageproxy.ImageDiagnostic
+	if s.images != nil {
+		stats = s.images.Stats()
+		events = s.images.RecentDiagnostics(300)
+	}
+	if onlyErrors {
+		filtered := make([]imageproxy.ImageDiagnostic, 0, len(events))
+		for _, event := range events {
+			if event.Status >= 400 || event.Error != "" || strings.Contains(event.Stage, "failed") || strings.Contains(event.Stage, "not-found") {
+				filtered = append(filtered, event)
+			}
+		}
+		events = filtered
+	}
+	if len(events) > limit {
+		events = events[:limit]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"debug_enabled": true,
+		"stats": stats,
+		"events": events,
+		"count": len(events),
+		"errors_only": onlyErrors,
+	})
+}
+
 func (s *Server) debugReport(w http.ResponseWriter, r *http.Request) {
 	if !s.settings.Get().DebugEnabled {
 		writeError(w, http.StatusForbidden, "DEBUG_DISABLED", "请先在设置中启用 Debug 诊断模式", "")

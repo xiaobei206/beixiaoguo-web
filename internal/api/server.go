@@ -107,6 +107,7 @@ func newHandler(client *sdk.Client, version string, logger *log.Logger, startPre
 	mux.HandleFunc("POST /api/v1/identity/reset", s.resetAnonymousIdentity)
 	mux.HandleFunc("POST /api/v1/playback/activity", s.playbackActivity)
 	mux.HandleFunc("GET /api/v1/debug/report", s.debugReport)
+	mux.HandleFunc("GET /api/v1/debug/images", s.debugImages)
 	mux.HandleFunc("POST /api/v1/debug/clear", s.clearDebug)
 	mux.HandleFunc("GET /api/v1/discover", s.discover)
 	mux.HandleFunc("GET /api/v1/search", s.search)

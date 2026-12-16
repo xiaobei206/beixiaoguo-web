@@ -15,6 +15,10 @@ func TestDebugDiagnosticsAreDisabledByDefault(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.debugReport(w, r)
 	if w.Code != http.StatusForbidden { t.Fatalf("debug report status=%d, want 403", w.Code) }
+	imageRequest := httptest.NewRequest(http.MethodGet, "/api/v1/debug/images?errors=1", nil)
+	imageResponse := httptest.NewRecorder()
+	s.debugImages(imageResponse, imageRequest)
+	if imageResponse.Code != http.StatusForbidden { t.Fatalf("debug images status=%d, want 403", imageResponse.Code) }
 }
 
 func TestDebugDiagnosticsCaptureAndClearEvents(t *testing.T) {

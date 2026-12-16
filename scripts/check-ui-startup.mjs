@@ -458,6 +458,9 @@ assert.doesNotMatch(source, /if \(touchMoved \|\| Math\.abs\(dy\) < 55/, "Moveme
 assert.doesNotMatch(source, /上滑下一集|下滑上一集|临时 2× 倍速/, "The video should not show persistent gesture instructions or a temporary speed text overlay");
 assert.ok(indexSource.includes('id="debug-mode-enabled"'), "Settings must expose the global Debug switch");
 assert.ok(indexSource.includes('id="debug-drawer"'), "The page must include the Debug report drawer");
+assert.ok(fs.readFileSync(new URL("../internal/api/server.go", import.meta.url), "utf8").includes('GET /api/v1/debug/images'), "N1 must expose the dedicated image diagnosis API");
+assert.match(routeBSource, /bufferAheadSeconds: ROUTE_B_MOBILE \? 40 : 80/, "Route B must use the requested mobile/desktop forward buffers");
+assert.match(routeBSource, /maxSessionRangeBytes: 1024 \* 1024 \* 1024/, "Route B must enforce a 1 GiB session range budget");
 assert.match(source, /function browserSnapshot/, "Debug must capture browser and player state");
 assert.match(source, /function probeFailedImage/, "Image failures must record HTTP status, MIME and proxy error type");
 assert.match(source, /function recoverImageFromSeries/, "Broken old cover tokens must refresh the series detail");

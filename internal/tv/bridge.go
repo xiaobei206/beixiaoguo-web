@@ -476,6 +476,88 @@ func (s *Service) Handoff(ctx context.Context,request HandoffRequest)(HandoffRes
 	},nil
 }
 
+func parseDeviceInfoAck(line, probeID string) (deviceInfoAck, error) {
+	var info deviceInfoAck
+	if len(line) > maxHandoffLineBytes {
+		return info, fmt.Errorf("设备信息回执超过大小限制")
+	}
+	if err := json.Unmarshal([]byte(line), &info); err != nil {
+		return info, fmt.Errorf("设备信息回执格式无效: %w", err)
+	}
+	if info.Protocol != protocolV1 || info.Type != "device_info_ack" ||
+		info.TransferID != probeID || !info.Accepted || strings.TrimSpace(info.DeviceID) == "" {
+		return info, fmt.Errorf("设备信息回执校验失败")
+	}
+	info.DeviceID = cleanProtocolText(info.DeviceID, 96)
+	info.DisplayName = cleanProtocolText(info.DisplayName, 80)
+	info.Manufacturer = cleanProtocolText(info.Manufacturer, 60)
+	info.Model = cleanProtocolText(info.Model, 80)
+	info.ShortCode = cleanProtocolText(info.ShortCode, 12)
+	if strings.TrimSpace(info.DeviceType) != "" {
+		info.DeviceType = normalizedDeviceType(info.DeviceType, "phone")
+	}
+	info.Platform = cleanProtocolText(info.Platform, 24)
+	info.AppName = cleanProtocolText(info.AppName, 60)
+	info.AppVersion = cleanProtocolText(info.AppVersion, 32)
+	return info, nil
+}
+
+func parsePlayAck(line, transferID, targetDeviceID string, fallbackDevice Device, request HandoffRequest) (HandoffResult, error) {
+	var reply playAck
+	if len(line) > maxHandoffLineBytes {
+		return HandoffResult{}, fmt.Errorf("设备回执超过大小限制")
+	}
+	if err := json.Unmarshal([]byte(line), &reply); err != nil {
+		return HandoffResult{}, fmt.Errorf("设备回执格式无效: %w", err)
+	}
+	if reply.Protocol != protocolV1 || reply.TransferID != transferID ||
+		(reply.Type != "" && reply.Type != "play_ack") ||
+		(reply.DeviceID != "" && reply.DeviceID != targetDeviceID) {
+		return HandoffResult{}, fmt.Errorf("设备回执校验失败，播放结果未知")
+	}
+	state := strings.ToLower(strings.TrimSpace(reply.State))
+	accepted := reply.Accepted
+	if state != "" && state != "playing" {
+		accepted = false
+	}
+	if state == "" {
+		if accepted {
+			state = "playing"
+		} else {
+			state = "rejected"
+		}
+	}
+	name := firstNonBlank(reply.DisplayName, fallbackDevice.Name)
+	message := cleanProtocolText(reply.Message, 240)
+	if message == "" {
+		if accepted {
+			message = fmt.Sprintf("%s 已确认开始播放", name)
+		} else {
+			message = fmt.Sprintf("%s 未能开始播放", name)
+		}
+	}
+	title := firstNonBlank(reply.SeriesTitle, request.SeriesTitle)
+	episode := reply.Episode
+	if episode < 1 {
+		episode = request.Episode
+	}
+	position := reply.PositionMS
+	if position < 0 || position > maxHandoffPositionMS {
+		position = request.PositionMS
+	}
+	return HandoffResult{
+		Accepted: accepted,
+		State: state,
+		Message: message,
+		DeviceName: name,
+		DeviceID: reply.DeviceID,
+		DeviceType: normalizedDeviceType(reply.DeviceType, fallbackDevice.DeviceType),
+		SeriesTitle: title,
+		Episode: episode,
+		PositionMS: position,
+	}, nil
+}
+
 func hydrateDeviceInfo(ctx context.Context, devices []Device) []Device {
 	if len(devices)==0 || ctx.Err()!=nil { return devices }
 	probeCtx,cancel:=context.WithTimeout(ctx,650*time.Millisecond)

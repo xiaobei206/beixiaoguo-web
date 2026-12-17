@@ -426,11 +426,16 @@ func chooseStream(streams []model.Stream, requested string) (model.Stream, []Qua
 }
 
 func streamHeight(stream model.Stream) int {
-	if stream.Height > 0 {
+	// Portrait short dramas commonly use 720x1280 for the 720p tier.
+	// Compare the short edge when both dimensions are known.
+	if stream.Width > 0 && stream.Height > 0 {
+		if stream.Width < stream.Height {
+			return stream.Width
+		}
 		return stream.Height
 	}
 	height := 0
-	for _, r := range stream.Definition {
+	for _, r := range strings.TrimSpace(stream.Definition) {
 		if r < '0' || r > '9' {
 			break
 		}
@@ -438,6 +443,9 @@ func streamHeight(stream model.Stream) int {
 	}
 	if height > 0 {
 		return height
+	}
+	if stream.Height > 0 {
+		return stream.Height
 	}
 	return stream.Width
 }

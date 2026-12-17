@@ -448,7 +448,7 @@
       }
       const urls=routeBMediaCandidates(info);
       if(!urls.length){info.clear_key_hex="";throw new Error("下一集没有可用的 HTTPS Range 地址");}
-      const key=String(info.clear_key_hex);
+      let key=String(info.clear_key_hex);
       // Remove the key from the response object before any more asynchronous work.
       info.clear_key_hex="";
       warm.crossOrigin="anonymous";
@@ -482,7 +482,9 @@
           }
         }
         if(!ready)throw new Error(failure);
-        // MSE startup exposes the first frame without advancing playback; never call play() here.
+        // Wait for the MSE first frame without advancing the hidden video.
+        await waitWarmVideoFirstFrame(warm,controller.signal,15000,false);
+        if(controller.signal.aborted||generation!==routeBStandbyGeneration||requestId!==state.playback.requestId){await ready.stop({restoreOriginal:false});return;}
         try{warm.pause();}catch(_){}
         resetStandbyToStart(warm);
         const safeInfo=Object.assign({},info,{clear_key_hex:"",src:"",backup_sources:[]});
@@ -494,7 +496,8 @@
         };
         recordDebugEvent("playback.route-b.standby-ready","info",{episode_number:ep.number||index+1,first_frame_ready:warm.readyState>=2},"playback");
       }finally{
-        // JavaScript strings cannot be zeroed in place; clear all longer-lived references.
+        // JavaScript strings cannot be zeroed in place; drop this closure reference promptly.
+        key="";
       }
     })();
     routeBStandbyPromise=task;
@@ -2463,10 +2466,19 @@
     if(!v||v.dataset.bxgPlaybackEvents==="1")return;
     v.dataset.bxgPlaybackEvents="1";
     const active=()=>v.id==="web-player";
-    v.addEventListener("playing",()=>{if(active()){setPlaybackActivity(true);syncPlaybackStatus("正在播放");setMediaSessionPlaybackState("playing");}});
+    v.addEventListener("playing",()=>{
+      if(!active()){try{v.pause();}catch(_){}resetStandbyToStart(v);return;}
+      setPlaybackActivity(true);syncPlaybackStatus("正在播放");setMediaSessionPlaybackState("playing");
+    });
     v.addEventListener("pause",()=>{if(active()){endTemporaryBoost();setPlaybackActivity(false);syncPlaybackStatus();setMediaSessionPlaybackState("paused");}});
     v.addEventListener("ratechange",()=>{if(active()){syncPlaybackStatus();updateMediaSessionPositionState();}});
-    v.addEventListener("timeupdate",()=>{if(active()){updateMediaSessionPositionState();saveCurrentProgress();maybeScheduleNearEndPrewarm(v);}});
+    v.addEventListener("timeupdate",()=>{
+      if(!active()){
+        if(!v.paused){try{v.pause();}catch(_){}resetStandbyToStart(v);}
+        return;
+      }
+      updateMediaSessionPositionState();saveCurrentProgress();maybeScheduleNearEndPrewarm(v);
+    });
     v.addEventListener("durationchange",()=>{if(active())updateMediaSessionPositionState();});
     v.addEventListener("seeked",()=>{if(active()){updateMediaSessionPositionState();maybeScheduleNearEndPrewarm(v);}});
     v.addEventListener("loadedmetadata",()=>{if(active()){syncPictureInPictureButton();updateMediaSessionPositionState();}});
@@ -2478,12 +2490,12 @@
     v.addEventListener("ended",()=>handlePlaybackVideoEnded(v));
     v.addEventListener("error",()=>{
       const isActive=active(),e=v.error;
+      if(isActive){endTemporaryBoost();setPlaybackActivity(false);setMediaSessionPlaybackState("paused");}
       recordDebugEvent(isActive?"playback.video-error":"playback.standby-video-error",isActive?"error":"debug",{
         media_error_code:e&&e.code||0,media_error_message:e&&e.message||"",ready_state:v.readyState,network_state:v.networkState,
         video_width:v.videoWidth||0,video_height:v.videoHeight||0,current_time:Number(v.currentTime)||0,
         backend:state.playback.activeBackend||getPlaybackBackend(),active:isActive
       },"playback");
-      // startPlayback owns the active video's onerror fallback; don't double-trigger it.
       if(!isActive||v.onerror)return;
       if(state.playback.activeBackend==="route-b"){
         const index=state.playback.index,quality=state.playback.quality,time=Math.max(0,Number(v.currentTime)||0);
@@ -2495,6 +2507,7 @@
       }
     });
   }
+
   function handlePlaybackVideoEnded(v){
     if(!v||v.id!=="web-player")return;
     endTemporaryBoost();

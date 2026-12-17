@@ -16,7 +16,7 @@
   const AUTOPLAY_NEXT_STORAGE_KEY = "beixiaoguo.web.autoplay-next.v1";
   const EPISODE_TRANSITION_STORAGE_KEY="beixiaoguo.web.episode-transition.v1";
   let episodeCacheModulePromise=null,routeBStandbySession=null,routeBStandbyController=null,routeBStandbyPromise=null,routeBStandbyGeneration=0;
-  let preloadAbortController=null,standbyArmedForRequestId=0;
+  let preloadAbortController=null,standbyArmedForRequestId=0,proxyPrewarmArmedForRequestId=0;
   const proxyPrewarmCache=new Map(),proxyPrewarmInFlight=new Map();
   const STANDBY_LEAD_SECONDS=18,PROXY_PREWARM_LEAD_SECONDS=25;
   let deferredInstallPrompt = null;
@@ -97,7 +97,7 @@
     "#pref-b-preload-next":String(p.schemeB.next),"#pref-b-retain-previous":String(p.schemeB.previous),"#pref-b-buffer-ahead":String(p.schemeB.ahead),"#pref-b-back-buffer":String(p.schemeB.back),"#pref-b-startup-gops":String(p.schemeB.gops)};
     Object.entries(values).forEach(([s,v])=>{const e=$(s);if(e)e.value=v;});const full=$("#pref-full-episode-preload");if(full)full.checked=p.fullEpisodePreload;updateTransitionSettingsVisibility();void updateEpisodeCacheStatus();}
   function saveTransitionPrefs(){transitionPrefs=readTransitionForm();try{localStorage.setItem(EPISODE_TRANSITION_STORAGE_KEY,JSON.stringify(transitionPrefs));}catch(_){}
-    updateTransitionSettingsVisibility();abortEpisodePreloads();standbyArmedForRequestId=0;void stopRouteBStandby();void getEpisodeCache().then(m=>{m.configure({ramBudgetMiB:transitionPrefs.ramBudgetMiB,episodeLimitMiB:transitionPrefs.episodeCapMiB});return updateEpisodeCacheStatus();}).catch(()=>{});
+    updateTransitionSettingsVisibility();abortEpisodePreloads();standbyArmedForRequestId=0;proxyPrewarmArmedForRequestId=0;void stopRouteBStandby();void getEpisodeCache().then(m=>{m.configure({ramBudgetMiB:transitionPrefs.ramBudgetMiB,episodeLimitMiB:transitionPrefs.episodeCapMiB});return updateEpisodeCacheStatus();}).catch(()=>{});
     showToast("本机 RAM 与切集方案已保存");}
   async function updateEpisodeCacheStatus(){const el=$("#browser-cache-status");if(!el)return;if(getPlaybackBackend()!=="route-b"){el.textContent="当前为 N1 兼容代理路线：方案 A 在片尾预热 N1 解析/CENC 布局，方案 B 在片尾预载下一集首帧；浏览器整集 RAM 缓存仅用于 Route B。";return;}
     try{const m=await getEpisodeCache(),s=m.stats();el.textContent="剧集 RAM："+formatBytes(s.usedBytes)+" / "+s.budgetMiB+" MiB；完整缓存 "+s.episodeCount+" 集；单集上限 "+s.episodeCapMiB+" MiB；正在预热 "+s.inFlight+" 集。";
@@ -122,10 +122,7 @@
     const keep=String(episodeID||"")+"|"+String(quality||"best").trim().toLowerCase();
     for(const key of proxyPrewarmCache.keys())if(key!==keep)proxyPrewarmCache.delete(key);
     for(const [key,entry] of proxyPrewarmInFlight){
-      if(key!==keep){
-        try{entry.controller.abort();}catch(_){}
-        proxyPrewarmInFlight.delete(key);
-      }
+      if(key!==keep){try{entry.controller.abort();}catch(_){}proxyPrewarmInFlight.delete(key);}
     }
   }
   function takeValidProxyPrewarm(ep,quality){
@@ -135,6 +132,27 @@
     proxyPrewarmCache.delete(key);
     recordDebugEvent("playback.proxy.prewarm-used","info",{episode_number:Number(ep&&ep.number)||null,quality:String(quality||"best")},"playback");
     return entry.info;
+  }
+  function raceWithAbort(promise,signal){
+    if(!signal)return Promise.resolve(promise);
+    if(signal.aborted)return Promise.reject(Object.assign(new Error("aborted"),{name:"AbortError"}));
+    return new Promise((resolve,reject)=>{
+      let settled=false;
+      const cleanup=()=>signal.removeEventListener("abort",onAbort);
+      const onAbort=()=>{
+        if(settled)return;
+        settled=true;cleanup();
+        reject(Object.assign(new Error("aborted"),{name:"AbortError"}));
+      };
+      signal.addEventListener("abort",onAbort,{once:true});
+      Promise.resolve(promise).then(value=>{
+        if(settled)return;
+        settled=true;cleanup();resolve(value);
+      },error=>{
+        if(settled)return;
+        settled=true;cleanup();reject(error);
+      });
+    });
   }
   async function prewarmProxyEpisode(index,quality,requestId,signal){
     const p=state.playback,ep=p.episodes[index];
@@ -147,13 +165,12 @@
     }
     const existing=proxyPrewarmInFlight.get(key);
     if(existing){
-      if(signal){
-        if(signal.aborted)existing.controller.abort();
-        else signal.addEventListener("abort",()=>existing.controller.abort(),{once:true});
-      }
-      return existing.promise;
+      // A caller can abandon its wait without cancelling the shared request.
+      try{return await raceWithAbort(existing.promise,signal);}
+      catch(_){return null;}
     }
-    const controller=new AbortController(),relayAbort=()=>controller.abort();
+    const controller=new AbortController();
+    const relayAbort=()=>controller.abort();
     if(signal){
       if(signal.aborted)return null;
       signal.addEventListener("abort",relayAbort,{once:true});
@@ -164,16 +181,20 @@
       const info=await request("/api/v1/play/"+encodeURIComponent(ep.id)+"?"+query.toString(),{signal:controller.signal});
       const current=state.playback.episodes[state.playback.index];
       if(controller.signal.aborted||(requestId!==state.playback.requestId&&String(current&&current.id||"")!==String(ep.id)))return null;
-      const expiry=info&&info.expires_at?Date.parse(info.expires_at):0;
+      const expiresAtMs=parseStandbyExpiryMs(info);
       if(proxyPrewarmCache.size>=6){
         const oldest=proxyPrewarmCache.keys().next().value;
         if(oldest)proxyPrewarmCache.delete(oldest);
       }
-      proxyPrewarmCache.set(key,{info,episodeID:String(ep.id),expiresAtMs:Number.isFinite(expiry)?expiry:0});
+      if(info&&info.src){
+        proxyPrewarmCache.set(key,{info,episodeID:String(ep.id),expiresAtMs});
+      }
       recordDebugEvent("playback.proxy.prewarm-ready","info",{episode_number:Number(ep.number)||index+1,quality:info&&info.quality||q},"playback");
       return info;
     })().catch(e=>{
-      if(!controller.signal.aborted&&(!e||e.name!=="AbortError"))recordDebugEvent("playback.proxy.prewarm-failed","debug",{episode_number:Number(ep.number)||index+1,error:String(e&&e.message||e)},"playback");
+      if(!controller.signal.aborted&&(!e||e.name!=="AbortError"))recordDebugEvent("playback.proxy.prewarm-failed","debug",{
+        episode_number:Number(ep.number)||index+1,error:String(e&&e.message||e)
+      },"playback");
       return null;
     }).finally(()=>{
       const latest=proxyPrewarmInFlight.get(key);
@@ -181,64 +202,113 @@
       if(signal)signal.removeEventListener("abort",relayAbort);
     });
     proxyPrewarmInFlight.set(key,{promise:task,controller,episodeID:String(ep.id),requestId});
-    return task;
+    try{return await raceWithAbort(task,signal);}
+    catch(_){return null;}
   }
-  function waitWarmVideoFirstFrame(video,signal,timeoutMs){
-    if(video&&video.readyState>=2)return Promise.resolve();
+  function resetStandbyToStart(video){
+    if(!video)return;
+    let target=0;
+    try{
+      if(video.buffered&&video.buffered.length>0){
+        const start=Number(video.buffered.start(0));
+        if(Number.isFinite(start)&&start>0&&start<1.5)target=start;
+      }
+    }catch(_){}
+    try{if(Math.abs((Number(video.currentTime)||0)-target)>0.05)video.currentTime=target;}catch(_){}
+  }
+  function waitWarmVideoFirstFrame(video,signal,timeoutMs,pokeMutedPlay){
+    if(video&&video.readyState>=2){
+      try{video.pause();}catch(_){}
+      resetStandbyToStart(video);
+      return Promise.resolve();
+    }
     return new Promise((resolve,reject)=>{
-      let timer=0;
+      let timer=0,pokeTimer=0,settled=false;
       const cleanup=()=>{
         if(timer)window.clearTimeout(timer);
+        if(pokeTimer)window.clearTimeout(pokeTimer);
         if(typeof video.removeEventListener==="function"){
           video.removeEventListener("loadeddata",onReady);
           video.removeEventListener("canplay",onReady);
+          video.removeEventListener("playing",onPlaying);
           video.removeEventListener("error",onError);
         }
         if(signal)signal.removeEventListener("abort",onAbort);
       };
-      const onReady=()=>{cleanup();resolve();};
-      const onError=()=>{cleanup();reject(new Error("下一集首帧预加载失败"));};
-      const onAbort=()=>{cleanup();reject(Object.assign(new Error("aborted"),{name:"AbortError"}));};
-      video.addEventListener("loadeddata",onReady,{once:true});
-      video.addEventListener("canplay",onReady,{once:true});
-      video.addEventListener("error",onError,{once:true});
+      const finish=(error)=>{
+        if(settled)return;
+        settled=true;cleanup();
+        if(error)reject(error);
+        else{
+          try{video.pause();}catch(_){}
+          resetStandbyToStart(video);
+          resolve();
+        }
+      };
+      const onReady=()=>{if(video.readyState>=2)finish();};
+      const onPlaying=()=>{
+        // The fallback play poke is permitted only for proxy streams on mobile;
+        // any emitted frame is immediately stopped and rewound while still hidden.
+        if(video.id!=="web-player"){
+          try{video.pause();}catch(_){}
+          resetStandbyToStart(video);
+          if(video.readyState>=2)finish();
+        }
+      };
+      const onError=()=>finish(new Error("下一集首帧预加载失败"));
+      const onAbort=()=>finish(Object.assign(new Error("aborted"),{name:"AbortError"}));
+      video.addEventListener("loadeddata",onReady);
+      video.addEventListener("canplay",onReady);
+      video.addEventListener("playing",onPlaying);
+      video.addEventListener("error",onError);
       if(signal){
         if(signal.aborted){onAbort();return;}
         signal.addEventListener("abort",onAbort,{once:true});
       }
-      timer=window.setTimeout(()=>{cleanup();reject(new Error("下一集首帧预加载超时"));},timeoutMs||15000);
+      if(pokeMutedPlay&&/Android|iPhone|iPad|iPod/i.test(String(navigator.userAgent||""))){
+        pokeTimer=window.setTimeout(()=>{
+          if(settled||(signal&&signal.aborted)||video.id==="web-player"||video.readyState>=2)return;
+          try{
+            const playResult=video.play();
+            if(playResult&&typeof playResult.then==="function"){
+              playResult.then(()=>{
+                if(video.id!=="web-player"){
+                  try{video.pause();}catch(_){}
+                  resetStandbyToStart(video);
+                  if(video.readyState>=2)finish();
+                }
+              }).catch(()=>{});
+            }
+          }catch(_){}
+        },1500);
+      }
+      timer=window.setTimeout(()=>finish(new Error("下一集首帧预加载超时")),timeoutMs||15000);
     });
   }
   function canUseDualVideoSwap(video){
     return !!video&&!isPlayerSystemFullscreen($("#playback-panel"),video)&&!isPictureInPictureActive(video);
   }
-  function startMutedStandbyPlayback(video,backend,episodeNumber){
+  async function warmEpisodeBody(index,quality,signal){
+    const ep=state.playback.episodes[index];
+    if(!ep||!ep.id||ep.playable===false||!transitionPrefs.fullEpisodePreload||
+       (state.playback.activeBackend||getPlaybackBackend())!=="route-b"||(signal&&signal.aborted))return;
     try{
-      const result=video.play();
-      if(result&&typeof result.catch==="function")result.catch(e=>recordDebugEvent("playback.standby-muted-autoplay-blocked","debug",{
-        backend,episode_number:Number(episodeNumber)||null,error:String(e&&e.message||e)
-      },"playback"));
+      const info=await getRouteBMaterial(ep,quality,signal);
+      // A body preload only needs the validated source URLs, never the CENC key.
+      if(info&&typeof info==="object")info.clear_key_hex="";
+      if(signal&&signal.aborted)return;
+      await preloadEpisodeBody(ep,quality,info,signal);
+      if(info&&typeof info==="object"){info.src="";if(Array.isArray(info.backup_sources))info.backup_sources=[];}
     }catch(e){
-      recordDebugEvent("playback.standby-muted-autoplay-blocked","debug",{
-        backend,episode_number:Number(episodeNumber)||null,error:String(e&&e.message||e)
+      if(e&&e.name==="AbortError")return;
+      recordDebugEvent("playback.episode-cache.preload-failed","debug",{
+        episode_number:Number(ep.number)||index+1,error:String(e&&e.message||e)
       },"playback");
     }
   }
-  async function warmEpisodeBody(index,quality,signal){
-    const ep=state.playback.episodes[index];
-    if(!ep||!ep.id||ep.playable===false||!transitionPrefs.fullEpisodePreload||getPlaybackBackend()!=="route-b"||(signal&&signal.aborted))return;
-    try{
-      const info=await getRouteBMaterial(ep,quality,signal);
-      if(signal&&signal.aborted)return;
-      await preloadEpisodeBody(ep,quality,info,signal);
-      if(info&&typeof info==="object"){info.clear_key_hex="";info.src="";if(Array.isArray(info.backup_sources))info.backup_sources=[];}
-    }catch(e){
-      if(e&&e.name==="AbortError")return;
-      recordDebugEvent("playback.episode-cache.preload-failed","debug",{episode_number:Number(ep.number)||index+1,error:String(e&&e.message||e)},"playback");
-    }
-  }
   async function scheduleEpisodePreloads(index,requestId){
-    if(requestId!==state.playback.requestId||getPlaybackBackend()!=="route-b"||effectiveTransitionMode()==="default")return;
+    if(requestId!==state.playback.requestId||(state.playback.activeBackend||getPlaybackBackend())!=="route-b"||
+       effectiveTransitionMode()==="default")return;
     abortEpisodePreloads();
     const controller=new AbortController();
     preloadAbortController=controller;
@@ -246,21 +316,18 @@
     if(!m||controller.signal.aborted||requestId!==state.playback.requestId)return;
     const p=state.playback,opts=effectiveTransitionSettings(),q=p.quality||"best",keep=[];
     for(let i=Math.max(0,index-opts.previous);i<=index;i++){
-      const ep=p.episodes[i];
-      if(ep&&ep.id)keep.push(episodeCacheKey(ep,q));
+      const ep=p.episodes[i];if(ep&&ep.id)keep.push(episodeCacheKey(ep,q));
     }
     m.retain(keep);
     const targets=[];
-    if(effectiveTransitionMode()==="a"){
-      for(let i=Math.max(0,index-opts.previous);i<index;i++)targets.push(i);
-      for(let n=1;n<=opts.next;n++){const next=index+n;if(next>=p.episodes.length)break;targets.push(next);}
-    }
+    for(let n=1;n<=opts.next;n++){const next=index+n;if(next>=p.episodes.length)break;targets.push(next);}
+    for(let i=Math.max(0,index-opts.previous);i<index;i++)targets.push(i);
     for(const i of targets){
       if(controller.signal.aborted||requestId!==state.playback.requestId)break;
       await warmEpisodeBody(i,q,controller.signal);
     }
     if(transitionPrefs.fullEpisodePreload&&!controller.signal.aborted)recordDebugEvent("playback.episode-cache.schedule","info",{
-      mode:effectiveTransitionMode(),nextEpisodes:effectiveTransitionMode()==="a"?opts.next:0,previousEpisodes:effectiveTransitionMode()==="a"?opts.previous:0
+      mode:effectiveTransitionMode(),nextEpisodes:opts.next,previousEpisodes:opts.previous
     },"playback");
   }
   async function stopRouteBStandby(){
@@ -287,6 +354,13 @@
       warm.tabIndex=-1;
     }
   }
+  function parseStandbyExpiryMs(info){
+    if(!info)return 0;
+    const unix=Number(info.expires_at_unix)||0;
+    if(unix>0)return unix>1e12?unix:unix*1000;
+    const parsed=info.expires_at?Date.parse(info.expires_at):0;
+    return Number.isFinite(parsed)?parsed:0;
+  }
   async function prepareProxyStandby(index,requestId){
     if(effectiveTransitionMode()!=="b"||!transitionPrefs.schemeB.next)return;
     const p=state.playback,ep=p.episodes[index],backend=p.activeBackend||getPlaybackBackend();
@@ -310,23 +384,30 @@
       warm.preload="auto";
       warm.src=info.src;
       warm.load();
-      startMutedStandbyPlayback(warm,"proxy",ep.number||index+1);
-      await waitWarmVideoFirstFrame(warm,controller.signal,15000);
+      await waitWarmVideoFirstFrame(warm,controller.signal,15000,true);
       if(controller.signal.aborted||generation!==routeBStandbyGeneration||requestId!==state.playback.requestId)return;
-      routeBStandbySession={backend:"proxy",index,quality:String(info.quality||quality),info,session:null,video:warm,generation};
+      try{warm.pause();}catch(_){}
+      resetStandbyToStart(warm);
+      routeBStandbySession={
+        backend:"proxy",index,episodeId:String(ep.id),quality:String(info.quality||quality),
+        expiresAtMs:parseStandbyExpiryMs(info),info,session:null,video:warm,generation
+      };
       recordDebugEvent("playback.proxy.standby-ready","info",{episode_number:ep.number||index+1,first_frame_ready:true},"playback");
     })();
     routeBStandbyPromise=task;
     try{await task;}
     catch(e){
-      if(!controller.signal.aborted&&generation===routeBStandbyGeneration)recordDebugEvent("playback.proxy.standby-failed","warn",{episode_number:ep.number||index+1,error:String(e&&e.message||e)},"playback");
+      if(!controller.signal.aborted&&generation===routeBStandbyGeneration)recordDebugEvent("playback.proxy.standby-failed","warn",{
+        episode_number:ep.number||index+1,error:String(e&&e.message||e)
+      },"playback");
     }finally{
       if(routeBStandbyPromise===task)routeBStandbyPromise=null;
       if(routeBStandbyController===controller)routeBStandbyController=null;
     }
   }
   async function prepareRouteBStandby(index,requestId){
-    if(getPlaybackBackend()!=="route-b"||effectiveTransitionMode()!=="b"||!transitionPrefs.schemeB.next)return;
+    if((state.playback.activeBackend||getPlaybackBackend())!=="route-b"||
+       effectiveTransitionMode()!=="b"||!transitionPrefs.schemeB.next)return;
     const p=state.playback,ep=p.episodes[index],quality=p.quality||"best";
     if(!ep||!ep.id||ep.playable===false||requestId!==p.requestId)return;
     await stopRouteBStandby();
@@ -344,60 +425,84 @@
       warm.preload="auto";
       warm.load();
       const info=await getRouteBMaterial(ep,quality,controller.signal);
-      if(!info||!info.protected||!/^[a-fA-F0-9]{32}$/.test(String(info.clear_key_hex||"")))throw new Error("下一集没有可用的 Route B CENC 播放材料");
       if(controller.signal.aborted||generation!==routeBStandbyGeneration||requestId!==state.playback.requestId)return;
-      const urls=routeBMediaCandidates(info);
-      if(!urls.length)throw new Error("下一集没有可用的 HTTPS Range 地址");
-      warm.crossOrigin="anonymous";
-      const route=await import("/assets/route-b.js?v=0.1.53");
-      const key=String(info.clear_key_hex),cacheKey=episodeCacheKey(ep,info.quality||quality);
-      let failure="下一集首帧预热失败",ready=null;
-      for(const url of urls){
-        if(controller.signal.aborted||generation!==routeBStandbyGeneration)break;
-        try{
-          const session=await route.runRouteBContinuous(warm,{
-            url:url.href,keyHex:key,episodeNumber:ep.number||index+1,episodeId:ep.id,cacheKey,
-            mediaHost:url.hostname,codec:String(info.codec||""),expiresAt:Number(info.expires_at_unix)||0
-          },event=>{
-            if(event&&event.event)recordDebugEvent(event.event,event.level||"info",{
-              episode_number:ep.number||index+1,standby:true,media_host:url.hostname,detail:event.detail||{}
-            },"playback");
-          },{
-            startTime:0,signal:controller.signal,allowConcurrent:true,startupGopCount:opts.gops,
-            bufferAheadSeconds:opts.ahead,backBufferSeconds:opts.back
-          });
-          if(controller.signal.aborted||generation!==routeBStandbyGeneration||requestId!==state.playback.requestId){
-            await session.stop({restoreOriginal:false});
-            return;
-          }
-          ready=session;
-          break;
-        }catch(e){
-          failure=String(e&&e.message||e||failure);
-          if(controller.signal.aborted)return;
-        }
-      }
-      if(!ready)throw new Error(failure);
-      startMutedStandbyPlayback(warm,"route-b",ep.number||index+1);
-      await waitWarmVideoFirstFrame(warm,controller.signal,15000);
-      if(controller.signal.aborted||generation!==routeBStandbyGeneration||requestId!==state.playback.requestId){
-        await ready.stop({restoreOriginal:false});
+      // An unprotected MP4 is intentionally served through the same-origin proxy.
+      if(info&&!info.protected&&String(info.src||"").startsWith("/api/v1/media/")){
+        warm.removeAttribute("crossorigin");
+        warm.src=info.src;
+        warm.load();
+        await waitWarmVideoFirstFrame(warm,controller.signal,15000,true);
+        if(controller.signal.aborted||generation!==routeBStandbyGeneration||requestId!==state.playback.requestId)return;
+        try{warm.pause();}catch(_){}
+        resetStandbyToStart(warm);
+        routeBStandbySession={
+          backend:"proxy",index,episodeId:String(ep.id),quality:String(info.quality||quality),
+          expiresAtMs:parseStandbyExpiryMs(info),info,session:null,video:warm,generation
+        };
+        recordDebugEvent("playback.proxy.standby-ready","info",{episode_number:ep.number||index+1,first_frame_ready:true,clear_stream:true},"playback");
         return;
       }
-      const safeInfo=Object.assign({},info,{clear_key_hex:"",src:"",backup_sources:[]});
-      routeBStandbySession={backend:"route-b",index,quality:String(info.quality||quality),info:safeInfo,session:ready,video:warm,generation};
-      recordDebugEvent("playback.route-b.standby-ready","info",{episode_number:ep.number||index+1,first_frame_ready:true},"playback");
-      // The next episode's first frame gets priority. Optional full-body RAM work
-      // is cancellable separately and never delays standby readiness.
-      const bodyController=preloadAbortController;
-      if(transitionPrefs.fullEpisodePreload&&bodyController&&!bodyController.signal.aborted){
-        void preloadEpisodeBody(ep,quality,info,bodyController.signal).catch(()=>{});
+      if(!info||!info.protected||!/^[a-fA-F0-9]{32}$/.test(String(info.clear_key_hex||""))){
+        if(info&&typeof info==="object")info.clear_key_hex="";
+        throw new Error("下一集没有可用的 Route B CENC 播放材料");
+      }
+      const urls=routeBMediaCandidates(info);
+      if(!urls.length){info.clear_key_hex="";throw new Error("下一集没有可用的 HTTPS Range 地址");}
+      const key=String(info.clear_key_hex);
+      // Remove the key from the response object before any more asynchronous work.
+      info.clear_key_hex="";
+      warm.crossOrigin="anonymous";
+      const route=await import("/assets/route-b.js?v=0.1.54");
+      const cacheKey=episodeCacheKey(ep,info.quality||quality);
+      let failure="下一集首帧预热失败",ready=null;
+      try{
+        for(const url of urls){
+          if(controller.signal.aborted||generation!==routeBStandbyGeneration)break;
+          try{
+            const session=await route.runRouteBContinuous(warm,{
+              url:url.href,keyHex:key,episodeNumber:ep.number||index+1,episodeId:ep.id,cacheKey,
+              mediaHost:url.hostname,codec:String(info.codec||""),expiresAt:Number(info.expires_at_unix)||0
+            },event=>{
+              if(event&&event.event)recordDebugEvent(event.event,event.level||"info",{
+                episode_number:ep.number||index+1,standby:true,media_host:url.hostname,detail:event.detail||{}
+              },"playback");
+            },{
+              startTime:0,signal:controller.signal,allowConcurrent:true,startupGopCount:opts.gops,
+              bufferAheadSeconds:opts.ahead,backBufferSeconds:opts.back
+            });
+            if(controller.signal.aborted||generation!==routeBStandbyGeneration||requestId!==state.playback.requestId){
+              await session.stop({restoreOriginal:false});
+              return;
+            }
+            ready=session;
+            break;
+          }catch(e){
+            failure=String(e&&e.message||e||failure);
+            if(controller.signal.aborted)return;
+          }
+        }
+        if(!ready)throw new Error(failure);
+        // MSE startup exposes the first frame without advancing playback; never call play() here.
+        try{warm.pause();}catch(_){}
+        resetStandbyToStart(warm);
+        const safeInfo=Object.assign({},info,{clear_key_hex:"",src:"",backup_sources:[]});
+        info.src="";
+        if(Array.isArray(info.backup_sources))info.backup_sources=[];
+        routeBStandbySession={
+          backend:"route-b",index,episodeId:String(ep.id),quality:String(info.quality||quality),
+          expiresAtMs:parseStandbyExpiryMs(info),info:safeInfo,session:ready,video:warm,generation
+        };
+        recordDebugEvent("playback.route-b.standby-ready","info",{episode_number:ep.number||index+1,first_frame_ready:warm.readyState>=2},"playback");
+      }finally{
+        // JavaScript strings cannot be zeroed in place; clear all longer-lived references.
       }
     })();
     routeBStandbyPromise=task;
     try{await task;}
     catch(e){
-      if(!controller.signal.aborted&&generation===routeBStandbyGeneration)recordDebugEvent("playback.route-b.standby-failed","warn",{episode_number:ep.number||index+1,error:String(e&&e.message||e)},"playback");
+      if(!controller.signal.aborted&&generation===routeBStandbyGeneration)recordDebugEvent("playback.route-b.standby-failed","warn",{
+        episode_number:ep.number||index+1,error:String(e&&e.message||e)
+      },"playback");
     }finally{
       if(routeBStandbyPromise===task)routeBStandbyPromise=null;
       if(routeBStandbyController===controller)routeBStandbyController=null;
@@ -419,7 +524,10 @@
     const remaining=remainingWallSeconds(video);
     if(!Number.isFinite(remaining))return;
     const backend=p.activeBackend||getPlaybackBackend();
-    if(backend==="proxy"&&remaining<=PROXY_PREWARM_LEAD_SECONDS)void prewarmProxyEpisode(nextIndex,p.quality||"best",p.requestId);
+    if(backend==="proxy"&&remaining<=PROXY_PREWARM_LEAD_SECONDS&&proxyPrewarmArmedForRequestId!==p.requestId){
+      proxyPrewarmArmedForRequestId=p.requestId;
+      void prewarmProxyEpisode(nextIndex,p.quality||"best",p.requestId);
+    }
     if(mode==="b"&&transitionPrefs.schemeB.next>0&&remaining<=STANDBY_LEAD_SECONDS&&
        standbyArmedForRequestId!==p.requestId&&canUseDualVideoSwap(video)){
       standbyArmedForRequestId=p.requestId;
@@ -428,24 +536,39 @@
     }
   }
   async function promoteRouteBStandby(index){
-    const session=routeBStandbySession;
-    if(!session||session.index!==index||session.generation!==routeBStandbyGeneration)return false;
-    const old=$("#web-player"),next=session.video;
-    if(!old||!next||next.id==="web-player"||!canUseDualVideoSwap(old))return false;
-    if(session.backend==="route-b"&&(!session.session||typeof session.session.stop!=="function"))return false;
-    if(!next.readyState||next.readyState<2){
+    const session=routeBStandbySession,p=state.playback,ep=p.episodes[index];
+    if(!session||!ep||session.index!==index||session.generation!==routeBStandbyGeneration)return false;
+    if(session.episodeId&&String(ep.id)!==session.episodeId)return false;
+    if(session.expiresAtMs>0&&session.expiresAtMs<=Date.now()+30000){
       await stopRouteBStandby();
       return false;
     }
+    const dialog=$("#detail-dialog"),old=$("#web-player"),next=session.video;
+    if(!dialog||!dialog.open||!old||!next||next.id==="web-player"||!canUseDualVideoSwap(old))return false;
+    if(session.backend==="route-b"&&(!session.session||typeof session.session.stop!=="function"))return false;
+    if(!next.readyState||next.readyState<2){await stopRouteBStandby();return false;}
+    const expectedRequestId=p.requestId,expectedSeriesId=p.seriesId,expectedEpisodeId=String(ep.id),generation=session.generation;
     routeBStandbySession=null;
     routeBStandbyController=null;
     const previousDisposer=routeBPlaybackDisposer;
     routeBPlaybackDisposer=null;
     if(previousDisposer)try{await previousDisposer();}catch(_){}
+    const stillCurrent=()=>{
+      const current=p.episodes[index];
+      return dialog.open&&p.requestId===expectedRequestId&&p.seriesId===expectedSeriesId&&
+        String(current&&current.id||"")===expectedEpisodeId&&generation===routeBStandbyGeneration&&
+        !(session.expiresAtMs>0&&session.expiresAtMs<=Date.now()+30000);
+    };
+    if(!stillCurrent()){
+      if(session.session&&typeof session.session.stop==="function")try{await session.session.stop({restoreOriginal:false});}catch(_){}
+      try{next.pause();next.removeAttribute("src");next.load();next.muted=true;next.setAttribute("aria-hidden","true");next.tabIndex=-1;}catch(_){}
+      return false;
+    }
     try{old.pause();}catch(_){}
     old.onerror=null;
     old.removeAttribute("crossorigin");
     old.removeAttribute("src");
+    old.preload="none";
     old.classList.add("player-warm-video");
     old.setAttribute("aria-hidden","true");
     old.tabIndex=-1;
@@ -453,20 +576,22 @@
     next.classList.remove("player-warm-video");
     next.removeAttribute("aria-hidden");
     next.removeAttribute("tabindex");
+    next.onerror=null;
     old.id="web-player-retired";
     next.id="web-player";
     old.id="web-player-warm";
     old.muted=true;
+    resetStandbyToStart(next);
     next.muted=false;
     next.playbackRate=state.playback.speed||1;
     if(session.backend==="route-b"&&session.session){
       if(typeof session.session.promote==="function")session.session.promote();
       routeBPlaybackDisposer=()=>session.session.stop({restoreOriginal:false});
     }
-    const p=state.playback,ep=p.episodes[index];
     p.index=index;
     p.requestId++;
     standbyArmedForRequestId=0;
+    proxyPrewarmArmedForRequestId=0;
     abortEpisodePreloads();
     p.quality=session.quality;
     p.activeBackend=session.backend;
@@ -486,7 +611,7 @@
     try{await next.play();syncPlaybackStatus("正在播放");}
     catch(_){if(status)status.textContent="下一集首帧已就绪，请点击播放键继续。";}
     updateEpisodeButtons();
-    if(session.backend==="route-b")void scheduleEpisodePreloads(index,p.requestId);
+    if(p.activeBackend==="route-b")void scheduleEpisodePreloads(index,p.requestId);
     return true;
   }
 
@@ -1787,6 +1912,7 @@
   function stopPlayback() {
     state.playback.requestId++;
     standbyArmedForRequestId=0;
+    proxyPrewarmArmedForRequestId=0;
     abortEpisodePreloads();
     clearProxyPrewarmCache();
     endTemporaryBoost();
@@ -2319,9 +2445,6 @@
         touchBoosted = false;
       }, {passive:true});
       stage.addEventListener("contextmenu", (event) => event.preventDefault());
-      const fullscreenVideo = $("#web-player");
-      fullscreenVideo.addEventListener("webkitbeginfullscreen", syncSystemFullscreenButton);
-      fullscreenVideo.addEventListener("webkitendfullscreen", syncSystemFullscreenButton);
       $("#player-fullscreen").addEventListener("click", togglePlayerSystemFullscreen);
       syncSystemFullscreenButton();
       if (explicitEpisodeIndex >= 0 && initialIndex === explicitEpisodeIndex) {
@@ -2382,7 +2505,7 @@
     if(nextIndex>=0&&playbackPrefs.autoplayNext){
       showToast("本集播放完毕，自动播放下一集");
       const backend=state.playback.activeBackend||getPlaybackBackend(),standby=routeBStandbySession;
-      if(effectiveTransitionMode()==="b"&&standby&&standby.index===nextIndex&&standby.backend===backend&&canUseDualVideoSwap(v)){
+      if(effectiveTransitionMode()==="b"&&standby&&standby.index===nextIndex&&canUseDualVideoSwap(v)){
         void promoteRouteBStandby(nextIndex).then(promoted=>{if(!promoted)playEpisodeAt(nextIndex);}).catch(error=>{
           recordDebugEvent("playback.route-b.promote-failed","warn",{error:String(error&&error.message||error)},"playback");
           playEpisodeAt(nextIndex);
@@ -2414,7 +2537,7 @@
     if(!episode||episode.playable===false||!episode.id)return;
     const activeBackend=state.playback.activeBackend||getPlaybackBackend();
     if(!(Number(resumeAt)>0)&&effectiveTransitionMode()==="b"&&routeBStandbySession&&
-       routeBStandbySession.index===index&&routeBStandbySession.backend===activeBackend&&canUseDualVideoSwap($("#web-player"))){
+       routeBStandbySession.index===index&&canUseDualVideoSwap($("#web-player"))){
       void promoteRouteBStandby(index).then(promoted=>{
         if(!promoted)void startPlayback(index,state.playback.quality,0,activeBackend==="proxy");
       }).catch(error=>{
@@ -2441,6 +2564,7 @@
     abortEpisodePreloads();
     cancelProxyPrewarmsExcept(episode.id,quality||playback.quality||"best");
     standbyArmedForRequestId=0;
+    proxyPrewarmArmedForRequestId=0;
     const episodeNumber = episode.number || index + 1;
     const panel = $("#playback-panel");
     const video = $("#web-player");
@@ -2486,8 +2610,13 @@
       const chosen = quality || playback.quality || "best";
       let info = backend === "proxy" ? takeValidProxyPrewarm(episode, chosen) : null;
       if(!info&&backend==="proxy"){
-        const pending=proxyPrewarmInFlight.get(proxyPrewarmKey(episode,chosen));
-        if(pending)info=await pending.promise;
+        const prewarmKey=proxyPrewarmKey(episode,chosen),pending=proxyPrewarmInFlight.get(prewarmKey);
+        if(pending){
+          const candidate=await pending.promise;
+          proxyPrewarmCache.delete(prewarmKey);
+          const expires=parseStandbyExpiryMs(candidate);
+          if(candidate&&(expires===0||expires>Date.now()+60000))info=candidate;
+        }
         if(requestID!==playback.requestId)return;
       }
       if(!info){
@@ -2600,6 +2729,7 @@
         routeBPlaybackDisposer = () => session.stop({ restoreOriginal: false });
         status.textContent = "Route B 已就绪，浏览器正在直接读取上游媒体。";
       } else {
+        playback.activeBackend = "proxy";
         video.removeAttribute("crossorigin");
         if (target > 0) {
           video.addEventListener("loadedmetadata", () => {
@@ -2622,7 +2752,7 @@
           setMediaSessionPlaybackState("paused");
         }
       }
-      updateEpisodeButtons();if(requestID===playback.requestId&&backend==="route-b")void scheduleEpisodePreloads(index,requestID);
+      updateEpisodeButtons();if(requestID===playback.requestId&&playback.activeBackend==="route-b")void scheduleEpisodePreloads(index,requestID);
     } catch (error) {
       if (requestID !== playback.requestId) return;
       recordDebugEvent("playback.start-failed", "error", {
@@ -2862,7 +2992,7 @@
   playbackBackendSelect.addEventListener("change", () => {
     const value = savePlaybackBackend(playbackBackendSelect.value);
     playbackBackendSelect.value = value;
-    void stopRouteBStandby();abortEpisodePreloads();standbyArmedForRequestId=0;void updateEpisodeCacheStatus();showToast(value==="route-b"?"已选择 Route B 浏览器直连；本机整集 RAM 与切集方案下一集起生效":"已选择 N1 兼容代理路线；浏览器整集缓存仅供 Route B 使用");
+    void stopRouteBStandby();abortEpisodePreloads();standbyArmedForRequestId=0;proxyPrewarmArmedForRequestId=0;clearProxyPrewarmCache();void updateEpisodeCacheStatus();showToast(value==="route-b"?"已选择 Route B 浏览器直连；本机整集 RAM 与切集方案下一集起生效":"已选择 N1 兼容代理路线；浏览器整集缓存仅供 Route B 使用");
   });
   $("#settings-button").addEventListener("click", openSettings);
   $("#debug-toggle-button").addEventListener("click",()=>{const drawer=$("#debug-drawer");if(drawer.open)closeDebugDrawer();else openDebugDrawer(debugState.tab);});
@@ -3032,7 +3162,7 @@
       button.disabled = false;
     }
   });
-  window.addEventListener("pagehide",()=>{setPlaybackActivity(false);abortEpisodePreloads();clearProxyPrewarmCache();stopRouteBPlayback().catch(()=>{});stopRouteBStandby().catch(()=>{});if(episodeCacheModulePromise)episodeCacheModulePromise.then(m=>m.clear()).catch(()=>{});});
+  window.addEventListener("pagehide",()=>{setPlaybackActivity(false);abortEpisodePreloads();proxyPrewarmArmedForRequestId=0;clearProxyPrewarmCache();stopRouteBPlayback().catch(()=>{});stopRouteBStandby().catch(()=>{});if(episodeCacheModulePromise)episodeCacheModulePromise.then(m=>m.clear()).catch(()=>{});});
 
   fetch("/api/v1/settings",{cache:"no-store",headers:{"Accept":"application/json"}}).then(r=>r.ok?r.json():null).then(d=>{if(d&&d.settings)applyDebugMode(d.settings.debug_enabled);}).catch(()=>{});
   const startupRoute=parseWatchRoute();

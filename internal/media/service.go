@@ -67,6 +67,7 @@ type Service struct {
 	mu                 sync.Mutex
 	sessions           map[string]*playbackSession
 	streams            chan struct{}
+	prewarmSlots       chan struct{}
 	playingClients     map[string]time.Time
 	activeStreams      int
 	lastStreamActivity time.Time
@@ -137,6 +138,7 @@ func New(client *sdk.Client, logger *log.Logger) *Service {
 		validateURL: validatePublicURL,
 		sessions:       make(map[string]*playbackSession),
 		streams:        make(chan struct{}, maxMediaStreams),
+		prewarmSlots:   make(chan struct{}, 2),
 		playingClients: make(map[string]time.Time),
 		idleGrace:      3 * time.Minute,
 	}
@@ -151,6 +153,38 @@ func (s *Service) Prepare(ctx context.Context, episodeID, quality string) (*Play
 		return nil, err
 	}
 	return s.createProxyPlayback(resolved)
+}
+
+
+// PrepareProxyPrewarm resolves an ordinary proxy session and warms its MP4/CENC
+// layout in a bounded background task. It never stores full media bodies.
+func (s *Service) PrepareProxyPrewarm(ctx context.Context, episodeID, quality string) (*PlayInfo, error) {
+	info, err := s.Prepare(ctx, episodeID, quality)
+	if err != nil {
+		return nil, err
+	}
+	token := strings.TrimPrefix(info.Source, "/api/v1/media/")
+	if token == "" || token == info.Source || s.prewarmSlots == nil {
+		return info, nil
+	}
+	session := s.session(token)
+	if session == nil {
+		return info, nil
+	}
+	select {
+	case s.prewarmSlots <- struct{}{}:
+		go func() {
+			defer func() { <-s.prewarmSlots }()
+			prewarmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if prepareErr := session.prepare(prewarmCtx, s); prepareErr != nil {
+				s.logger.Printf("media prewarm episode=%s error_type=%T", session.episodeID, prepareErr)
+			}
+		}()
+	default:
+		// Prewarming is opportunistic; playback can still prepare on demand.
+	}
+	return info, nil
 }
 
 // PrepareRouteB exposes a validated, short-lived CDN URL and CENC key only
@@ -320,6 +354,22 @@ func clearBytes(value []byte) {
 	}
 }
 
+func parseRequestedHeight(requested string) int {
+	clean := strings.TrimSpace(strings.ToLower(requested))
+	clean = strings.TrimSuffix(clean, "p")
+	if clean == "" {
+		return 0
+	}
+	height := 0
+	for _, r := range clean {
+		if r < '0' || r > '9' {
+			return 0
+		}
+		height = height*10 + int(r-'0')
+	}
+	return height
+}
+
 func chooseStream(streams []model.Stream, requested string) (model.Stream, []QualityOption, error) {
 	usable := make([]model.Stream, 0, len(streams))
 	for _, stream := range streams {
@@ -363,6 +413,14 @@ func chooseStream(streams []model.Stream, requested string) (model.Stream, []Qua
 		if strings.EqualFold(streamLabel(stream), requested) || strings.EqualFold(stream.Codec, requested) {
 			return stream, available, nil
 		}
+	}
+	if target := parseRequestedHeight(requested); target > 0 {
+		for _, stream := range usable {
+			if streamHeight(stream) <= target {
+				return stream, available, nil
+			}
+		}
+		return usable[len(usable)-1], available, nil
 	}
 	return model.Stream{}, available, fmt.Errorf("requested quality %q is unavailable", requested)
 }

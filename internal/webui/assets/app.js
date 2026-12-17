@@ -118,10 +118,11 @@
     for(const entry of proxyPrewarmInFlight.values())try{entry.controller.abort();}catch(_){}
     proxyPrewarmInFlight.clear();
   }
-  function cancelProxyPrewarmsExcept(episodeID){
-    const keep=String(episodeID||"");
+  function cancelProxyPrewarmsExcept(episodeID,quality){
+    const keep=String(episodeID||"")+"|"+String(quality||"best").trim().toLowerCase();
+    for(const key of proxyPrewarmCache.keys())if(key!==keep)proxyPrewarmCache.delete(key);
     for(const [key,entry] of proxyPrewarmInFlight){
-      if(entry.episodeID!==keep){
+      if(key!==keep){
         try{entry.controller.abort();}catch(_){}
         proxyPrewarmInFlight.delete(key);
       }
@@ -2438,7 +2439,7 @@
     setMediaSessionPlaybackState("paused");
     const requestID = ++playback.requestId;
     abortEpisodePreloads();
-    cancelProxyPrewarmsExcept(episode.id);
+    cancelProxyPrewarmsExcept(episode.id,quality||playback.quality||"best");
     standbyArmedForRequestId=0;
     const episodeNumber = episode.number || index + 1;
     const panel = $("#playback-panel");

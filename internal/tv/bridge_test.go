@@ -179,6 +179,7 @@ func TestParseTVDiscoveryRemainsTV(t *testing.T) {
 	binary.BigEndian.PutUint16(packet[6:8], 1)
 	if err := parsePacket(append(packet, rr(serviceType, 12, dnsName(instance))...), state); err != nil { t.Fatal(err) }
 	if state.serviceTypes[instance] != serviceType { t.Fatalf("TV service type lost: %#v", state.serviceTypes) }
+}
 
 func TestTXTlessDiscoveryKeepsDeviceForSideEffectFreeProbe(t *testing.T) {
 	instance := "kaixinguo-phone._kaixinguo-handoff._tcp.local."
@@ -245,4 +246,3 @@ func TestHandoffPositionUsesSharedSevenDayLimit(t *testing.T) {
 	}
 }
 
-}

@@ -12,8 +12,8 @@
   <link rel="icon" type="image/png" href="/assets/icon-192.png">
   <link rel="apple-touch-icon" href="/assets/icon-192.png">
   <title>贝小果 · 短剧时间</title>
-  <link rel="stylesheet" href="/assets/app.css?v=0.1.52">
-  <script defer src="/assets/app.js?v=0.1.52"></script>
+  <link rel="stylesheet" href="/assets/app.css?v=0.1.53">
+  <script defer src="/assets/app.js?v=0.1.53"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -79,7 +79,7 @@
     </main>
 
     <footer class="footer">
-      <span>贝小果 <b>0.1.52</b></span>
+      <span>贝小果 <b>0.1.53</b></span>
       <span>只在你的家庭网络中提供服务 · 浏览数据保存在当前浏览器</span>
     </footer>
   </div>
@@ -180,7 +180,7 @@
             <p class="settings-hint">方案 B 会额外占用第二条媒体管线和解码资源。若无法提前准备好下一集首帧，会自动回退到方案 A。</p>
           </div>
           <p id="browser-cache-status" class="settings-hint">本机剧集 RAM 缓存尚未初始化。</p>
-          <p class="settings-hint">整集缓存只保存上游加密 Range 字节，驻留当前页面 RAM；不写入 N1 闪存、浏览器磁盘缓存或 localStorage。总预算不包括浏览器、MediaSource 和解码器自身的额外内存。整集预热仅对 Route B 浏览器直连有效，代理路线仍按原方式播放。</p>
+          <p class="settings-hint">整集缓存只保存上游加密 Range 字节，驻留当前页面 RAM；不写入 N1 闪存、浏览器磁盘缓存或 localStorage。总预算不包括浏览器、MediaSource 和解码器自身的额外内存。方案 A 的整集 RAM 预热仅对 Route B 生效；方案 B 在片尾为 Route B 或 N1 代理预热下一集首帧，全屏/画中画时自动退回单播放器。</p>
         </div>
         <div class="settings-actions">
           <button id="clear-local-view-cache" type="button" class="settings-secondary">清空本机页面缓存</button>

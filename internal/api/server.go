@@ -535,6 +535,7 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	episodeID := strings.TrimSpace(r.PathValue("episodeID"))
 	quality := strings.TrimSpace(r.URL.Query().Get("quality"))
 	transport := strings.TrimSpace(r.URL.Query().Get("transport"))
+	prewarm := strings.TrimSpace(r.URL.Query().Get("prewarm")) == "1"
 	if episodeID == "" || len(episodeID) > 128 {
 		writeError(w, http.StatusBadRequest, "INVALID_EPISODE", "缺少有效的分集 ID", "")
 		return
@@ -550,12 +551,18 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	s.run(w, r, "play", func(ctx context.Context) (any, error) {
 		var result any
 		var err error
-		if transport == "route-b" { result, err = s.media.PrepareRouteB(ctx, episodeID, quality) } else { result, err = s.media.Prepare(ctx, episodeID, quality) }
+		if transport == "route-b" {
+			result, err = s.media.PrepareRouteB(ctx, episodeID, quality)
+		} else if prewarm {
+			result, err = s.media.PrepareProxyPrewarm(ctx, episodeID, quality)
+		} else {
+			result, err = s.media.Prepare(ctx, episodeID, quality)
+		}
 		if err != nil {
-			s.recordDebugEvent("playback", "play.prepare.failed", "error", map[string]any{"episode_id": episodeID, "quality_requested": quality, "transport": transport, "error_type": fmt.Sprintf("%T", err)})
+			s.recordDebugEvent("playback", "play.prepare.failed", "error", map[string]any{"episode_id": episodeID, "quality_requested": quality, "transport": transport, "prewarm": prewarm, "error_type": fmt.Sprintf("%T", err)})
 			return nil, err
 		}
-		detail := map[string]any{"episode_id": episodeID, "quality_requested": quality, "transport": transport, "resolved": true}
+		detail := map[string]any{"episode_id": episodeID, "quality_requested": quality, "transport": transport, "prewarm": prewarm, "resolved": true}
 		if info, ok := result.(*media.PlayInfo); ok && info != nil {
 			detail["protected"] = info.Protected
 			detail["quality_selected"] = info.Quality

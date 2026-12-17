@@ -2519,9 +2519,12 @@
       showToast("本集播放完毕，自动播放下一集");
       const backend=state.playback.activeBackend||getPlaybackBackend(),standby=routeBStandbySession;
       if(effectiveTransitionMode()==="b"&&standby&&standby.index===nextIndex&&canUseDualVideoSwap(v)){
-        void promoteRouteBStandby(nextIndex).then(promoted=>{if(!promoted)playEpisodeAt(nextIndex);}).catch(error=>{
+        const expectedRequestId=state.playback.requestId,expectedSeriesId=state.playback.seriesId;
+        void promoteRouteBStandby(nextIndex).then(promoted=>{
+          if(!promoted&&$("#detail-dialog")?.open&&state.playback.requestId===expectedRequestId&&state.playback.seriesId===expectedSeriesId)playEpisodeAt(nextIndex);
+        }).catch(error=>{
           recordDebugEvent("playback.route-b.promote-failed","warn",{error:String(error&&error.message||error)},"playback");
-          playEpisodeAt(nextIndex);
+          if($("#detail-dialog")?.open&&state.playback.requestId===expectedRequestId&&state.playback.seriesId===expectedSeriesId)playEpisodeAt(nextIndex);
         });
       }else playEpisodeAt(nextIndex);
     }else if(nextIndex>=0)$("#playback-status").textContent="本集已结束 · 自动连播已关闭";
@@ -2551,11 +2554,14 @@
     const activeBackend=state.playback.activeBackend||getPlaybackBackend();
     if(!(Number(resumeAt)>0)&&effectiveTransitionMode()==="b"&&routeBStandbySession&&
        routeBStandbySession.index===index&&canUseDualVideoSwap($("#web-player"))){
+      const expectedRequestId=state.playback.requestId,expectedSeriesId=state.playback.seriesId;
       void promoteRouteBStandby(index).then(promoted=>{
-        if(!promoted)void startPlayback(index,state.playback.quality,0,activeBackend==="proxy");
+        if(!promoted&&$("#detail-dialog")?.open&&state.playback.requestId===expectedRequestId&&state.playback.seriesId===expectedSeriesId)
+          void startPlayback(index,state.playback.quality,0,activeBackend==="proxy");
       }).catch(error=>{
         recordDebugEvent("playback.route-b.promote-failed","warn",{error:String(error&&error.message||error)},"playback");
-        void startPlayback(index,state.playback.quality,0,activeBackend==="proxy");
+        if($("#detail-dialog")?.open&&state.playback.requestId===expectedRequestId&&state.playback.seriesId===expectedSeriesId)
+          void startPlayback(index,state.playback.quality,0,activeBackend==="proxy");
       });
       return;
     }

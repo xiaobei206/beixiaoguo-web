@@ -30,6 +30,13 @@ assert.match(source, /function maybeScheduleNearEndPrewarm/, "Standby must be sc
 assert.ok(source.includes('query.set("prewarm","1")'), "The proxy route must request lightweight server-side prewarming");
 assert.ok(source.includes("playback.proxy.prewarm-ready"), "Proxy prewarm readiness must be diagnosable");
 assert.ok(source.includes("playback.proxy.standby-ready"), "Proxy Scheme B must report first-frame readiness");
+assert.doesNotMatch(source, /startMutedStandbyPlayback/, "Standby videos must never free-run muted playback in the background");
+assert.match(source, /function resetStandbyToStart/, "Standby videos must stay paused at the start timestamp before promotion");
+assert.match(source, /proxyPrewarmArmedForRequestId/, "Near-end proxy prewarming must be armed once per episode to avoid timeupdate storms");
+assert.match(source, /session\.expiresAtMs>0&&session\.expiresAtMs<=Date\.now\(\)\+30000/, "Scheme B promotion must reject expired standby sessions");
+assert.match(source, /raceWithAbort\(existing\.promise,signal\)/, "Cancelling a standby wait must not abort the shared proxy prewarm request");
+assert.match(source, /if\(isActive\)\{endTemporaryBoost\(\);setPlaybackActivity\(false\);setMediaSessionPlaybackState\("paused"\);\}/, "Media errors must stop playback heartbeat and Media Session state");
+assert.ok(fs.readFileSync(new URL("../internal/webui/assets/app.js", import.meta.url), "utf8").includes('x-webkit-airplay="deny"'), "Both player elements must disable AirPlay");
 assert.match(source, /fillLocalPreferencesForm\(\);/, "Local preferences must be hydrated at page startup");
 assert.ok(fs.readFileSync(new URL("../internal/api/server.go", import.meta.url), "utf8").includes("PrepareProxyPrewarm"), "The proxy play endpoint must expose lightweight prewarming");
 assert.ok(fs.readFileSync(new URL("../internal/media/service.go", import.meta.url), "utf8").includes("func parseRequestedHeight"), "Missing quality labels must support resolution fallback");

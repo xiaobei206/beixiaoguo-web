@@ -84,7 +84,7 @@
   function effectiveTransitionMode(){return transitionPrefs.mode;}
   function effectiveTransitionSettings(){return effectiveTransitionMode()==="b"?transitionPrefs.schemeB:transitionPrefs.schemeA;}
   function episodeCacheKey(ep,quality){return String(ep&&ep.id||"")+"|"+String(quality||"best").trim().toLowerCase();}
-  async function getEpisodeCache(){if(!episodeCacheModulePromise)episodeCacheModulePromise=import("/assets/episode-cache.js?v=0.1.53").then(m=>{m.configure({ramBudgetMiB:transitionPrefs.ramBudgetMiB,episodeLimitMiB:transitionPrefs.episodeCapMiB});return m;}).catch(e=>{episodeCacheModulePromise=null;recordDebugEvent("playback.episode-cache.load-failed","warn",{error:String(e&&e.message||e)},"playback");throw e;});
+  async function getEpisodeCache(){if(!episodeCacheModulePromise)episodeCacheModulePromise=import("/assets/episode-cache.js?v=0.1.54").then(m=>{m.configure({ramBudgetMiB:transitionPrefs.ramBudgetMiB,episodeLimitMiB:transitionPrefs.episodeCapMiB});return m;}).catch(e=>{episodeCacheModulePromise=null;recordDebugEvent("playback.episode-cache.load-failed","warn",{error:String(e&&e.message||e)},"playback");throw e;});
     const m=await episodeCacheModulePromise;m.configure({ramBudgetMiB:transitionPrefs.ramBudgetMiB,episodeLimitMiB:transitionPrefs.episodeCapMiB});return m;}
   function updateTransitionSettingsVisibility(){const mode=$("#pref-transition-mode")?$("#pref-transition-mode").value:transitionPrefs.mode;const a=$("#transition-scheme-a-settings"),b=$("#transition-scheme-b-settings");if(a)a.hidden=mode==="b";if(b)b.hidden=mode!=="b";}
   function readTransitionForm(){const old=transitionPrefs;return normalizeTransitionPrefs({mode:$("#pref-transition-mode")?.value||old.mode,
@@ -2683,7 +2683,7 @@
         }
         video.crossOrigin = "anonymous";
         status.textContent = "Route B 正在启动浏览器 Range/WASM 解密和双轨 MSE…";
-        const routeBModule = await import("/assets/route-b.js?v=0.1.53");
+        const routeBModule = await import("/assets/route-b.js?v=0.1.54");
         if (requestID !== playback.requestId) return;
 
         let session = null;

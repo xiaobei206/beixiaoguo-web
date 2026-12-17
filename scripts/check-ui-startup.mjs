@@ -26,6 +26,13 @@ assert.ok(source.includes('import("/assets/episode-cache.js?v=' + releaseVersion
 assert.ok(episodeCacheSource.includes("globalThis.__BXG_EPISODE_RAM_CACHE") && episodeCacheSource.includes("Range:"), "Episode cache must store encrypted Range bytes in browser RAM");
 assert.ok(routeBSource.includes("__BXG_EPISODE_RAM_CACHE") && routeBSource.includes("allowConcurrent"), "Route B must use whole-episode RAM cache and parallel standby session");
 assert.ok(source.includes("promoteRouteBStandby") && source.includes("first_frame_ready:true"), "Scheme B must promote a prepared next-episode player");
+assert.match(source, /function maybeScheduleNearEndPrewarm/, "Standby must be scheduled near the end of the active episode");
+assert.ok(source.includes('query.set("prewarm","1")'), "The proxy route must request lightweight server-side prewarming");
+assert.ok(source.includes("playback.proxy.prewarm-ready"), "Proxy prewarm readiness must be diagnosable");
+assert.ok(source.includes("playback.proxy.standby-ready"), "Proxy Scheme B must report first-frame readiness");
+assert.match(source, /fillLocalPreferencesForm\(\);/, "Local preferences must be hydrated at page startup");
+assert.ok(fs.readFileSync(new URL("../internal/api/server.go", import.meta.url), "utf8").includes("PrepareProxyPrewarm"), "The proxy play endpoint must expose lightweight prewarming");
+assert.ok(fs.readFileSync(new URL("../internal/media/service.go", import.meta.url), "utf8").includes("func parseRequestedHeight"), "Missing quality labels must support resolution fallback");
 const cencProbeSource = fs.readFileSync(new URL("../internal/webui/assets/cenc-probe.js", import.meta.url), "utf8");
 const wasmLifecycleSource = fs.readFileSync(new URL("../internal/webui/assets/wasm-runtime-lifecycle.js", import.meta.url), "utf8");
 assert.ok(source.includes("/assets/route-b.js?v=" + releaseVersion), "app.js must cache-bust route-b.js with VERSION");

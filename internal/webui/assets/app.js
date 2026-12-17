@@ -2492,7 +2492,7 @@
       }
       if(!info){
         const playQuery=new URLSearchParams({quality:chosen});
-        if(backend==="route-b")playQuery.set("transport","route-b");
+        if (backend === "route-b") playQuery.set("transport", "route-b");
         info=await request("/api/v1/play/"+encodeURIComponent(episode.id)+"?"+playQuery.toString());
       }
       if(requestID!==playback.requestId)return;

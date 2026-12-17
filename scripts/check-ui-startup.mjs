@@ -40,6 +40,8 @@ assert.ok(fs.readFileSync(new URL("../internal/webui/assets/app.js", import.meta
 assert.match(source, /fillLocalPreferencesForm\(\);/, "Local preferences must be hydrated at page startup");
 assert.ok(fs.readFileSync(new URL("../internal/api/server.go", import.meta.url), "utf8").includes("PrepareProxyPrewarm"), "The proxy play endpoint must expose lightweight prewarming");
 assert.ok(fs.readFileSync(new URL("../internal/media/service.go", import.meta.url), "utf8").includes("func parseRequestedHeight"), "Missing quality labels must support resolution fallback");
+const mediaServiceSource = fs.readFileSync(new URL("../internal/media/service.go", import.meta.url), "utf8");
+assert.match(mediaServiceSource, /if \(stream\.Width < stream\.Height\)/, "Portrait stream quality tiers must use the short edge");
 const cencProbeSource = fs.readFileSync(new URL("../internal/webui/assets/cenc-probe.js", import.meta.url), "utf8");
 const wasmLifecycleSource = fs.readFileSync(new URL("../internal/webui/assets/wasm-runtime-lifecycle.js", import.meta.url), "utf8");
 assert.ok(source.includes("/assets/route-b.js?v=" + releaseVersion), "app.js must cache-bust route-b.js with VERSION");

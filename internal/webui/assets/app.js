@@ -2796,6 +2796,27 @@
     });
   }
 
+  function getHandoffSenderIdentity() {
+    const ua = navigator.userAgent || "";
+    const isIPad = /iPad/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isIPhone = /iPhone|iPod/.test(ua);
+    const isAndroid = /Android/i.test(ua);
+    const platform = isIPad || isIPhone ? "ios" : (isAndroid ? "android" : "web");
+    const senderDeviceType = isIPad ? "tablet" : "phone";
+    const senderName = isIPad ? "iPad 浏览器" : (isIPhone ? "iPhone 浏览器" : (isAndroid ? "Android 浏览器" : "桌面浏览器"));
+    let senderDeviceId = "";
+    try {
+      senderDeviceId = localStorage.getItem("beixiaoguo.handoff.deviceID") || "";
+      if (!senderDeviceId) {
+        senderDeviceId = globalThis.crypto?.randomUUID?.() || ("web-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2));
+        localStorage.setItem("beixiaoguo.handoff.deviceID", senderDeviceId);
+      }
+    } catch (_) {
+      senderDeviceId = globalThis.crypto?.randomUUID?.() || ("web-" + Date.now().toString(36));
+    }
+    return { senderName, senderDeviceId, senderDeviceType, senderPlatform: platform };
+  }
+
   async function openCastPicker() {
     const playback = state.playback;
     const episode = playback.episodes[playback.index];
@@ -2811,12 +2832,12 @@
       const result = await request("/api/v1/tv/devices");
       const devices = result.devices || [];
       if (!devices.length) {
-        content.innerHTML = '<div class="cast-empty">没有发现可接力设备。请在目标设备开启“接力播放”，并确保它与 N1 位于同一局域网且允许 mDNS 组播。</div>';
+        content.innerHTML = '<div class="cast-empty">' + escapeHTML(result.message || "没有发现可接力设备。请在目标设备开启接力播放，并确保它与 N1 位于同一局域网。") + '</div>';
         return;
       }
       content.innerHTML = devices.map((device) =>
         '<button type="button" class="cast-device" data-device-id="' + escapeHTML(device.device_id) + '">' +
-        '<span class="cast-tv-icon">' + (device.device_type === "phone" ? "📱" : "▣") + '</span><span><strong>' + escapeHTML(device.name || (device.device_type === "phone" ? "手机" : "电视")) + '</strong>' +
+        '<span class="cast-tv-icon">' + (device.device_type === "tablet" ? "📲" : (device.device_type === "phone" ? "📱" : "▣")) + '</span><span><strong>' + escapeHTML(device.name || (device.device_type === "tablet" ? "平板" : (device.device_type === "phone" ? "手机" : "电视"))) + '</strong>' +
         '<small>' + escapeHTML([device.manufacturer,device.model,device.code ? "编号 " + device.code : ""].filter(Boolean).join(" · ")) + '</small></span><span class="cast-chevron">›</span></button>'
       ).join("");
       content.querySelectorAll(".cast-device").forEach((button) => {
@@ -2831,13 +2852,18 @@
               body:JSON.stringify({
                 device_id:button.dataset.deviceId,
                 series_id:playback.seriesId,
+                series_title:String(playback.seriesTitle || "").slice(0, 120),
                 episode:Number(episode.number) || playback.index + 1,
-                position_ms:Math.round(position * 1000)
+                position_ms:Math.round(position * 1000),
+                ...getHandoffSenderIdentity()
               })
             });
             if (reply.accepted) {
               $("#web-player").pause();
-              showToast("已交给 " + (reply.device_name || "目标设备") + " 继续播放");
+              const peerName = reply.device_name || "目标设备";
+              const title = reply.series_title ? "《" + reply.series_title + "》" : "";
+              const episodeText = reply.episode ? "第 " + reply.episode + " 集" : "";
+              showToast(reply.message || ("接力成功：" + peerName + " 已开始播放 " + title + episodeText));
               dialog.close();
             } else {
               content.querySelectorAll(".cast-device").forEach((item) => {

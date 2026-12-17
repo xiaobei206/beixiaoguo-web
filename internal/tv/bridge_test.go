@@ -3,6 +3,7 @@ package tv
 import (
 	"context"
 	"encoding/binary"
+	"strings"
 	"net"
 	"testing"
 	"time"
@@ -178,4 +179,70 @@ func TestParseTVDiscoveryRemainsTV(t *testing.T) {
 	binary.BigEndian.PutUint16(packet[6:8], 1)
 	if err := parsePacket(append(packet, rr(serviceType, 12, dnsName(instance))...), state); err != nil { t.Fatal(err) }
 	if state.serviceTypes[instance] != serviceType { t.Fatalf("TV service type lost: %#v", state.serviceTypes) }
+
+func TestTXTlessDiscoveryKeepsDeviceForSideEffectFreeProbe(t *testing.T) {
+	instance := "kaixinguo-phone._kaixinguo-handoff._tcp.local."
+	host := "phone.local."
+	state := newDiscoveryState()
+	packetWithOne := func(record []byte) []byte {
+		packet := make([]byte, 12)
+		binary.BigEndian.PutUint16(packet[6:8], 1)
+		return append(packet, record...)
+	}
+	if err := parsePacket(packetWithOne(rr(phoneServiceType, 12, dnsName(instance))), state); err != nil {
+		t.Fatal(err)
+	}
+	srv := make([]byte, 6)
+	binary.BigEndian.PutUint16(srv[4:6], 45321)
+	srv = append(srv, dnsName(host)...)
+	if err := parsePacket(packetWithOne(rr(instance, 33, srv)), state); err != nil {
+		t.Fatal(err)
+	}
+	if err := parsePacket(packetWithOne(rr(host, 1, []byte{192, 168, 60, 99})), state); err != nil {
+		t.Fatal(err)
+	}
+	devices := state.devices()
+	if len(devices) != 1 {
+		t.Fatalf("TXT-less service should be retained for TCP probe, found %d", len(devices))
+	}
+	if devices[0].DeviceID != strings.TrimSuffix(instance, ".") || devices[0].InfoHydrated {
+		t.Fatalf("expected temporary service-name identity, got %+v", devices[0])
+	}
+}
+
+func TestUnifiedProtocolDeviceInfoAndPlaybackAckValidation(t *testing.T) {
+	info, err := parseDeviceInfoAck(`{"protocol":1,"type":"device_info_ack","transferId":"probe-1","accepted":true,"deviceId":"ios-1","displayName":"iPhone 13 Pro","manufacturer":"Apple","model":"iPhone14,2","shortCode":"99aabb","deviceType":"phone","platform":"ios","appName":"贝小果","appVersion":"1.0.76"}`, "probe-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.DeviceID != "ios-1" || info.DisplayName != "iPhone 13 Pro" || info.Model != "iPhone14,2" {
+		t.Fatalf("device info parse mismatch: %+v", info)
+	}
+	if _, err := parseDeviceInfoAck(`{"protocol":1,"type":"device_info_ack","transferId":"wrong","accepted":true,"deviceId":"ios-1"}`, "probe-1"); err == nil {
+		t.Fatal("mismatched probe id must be rejected")
+	}
+	request := HandoffRequest{SeriesID:"series-1",SeriesTitle:"测试短剧",Episode:3,PositionMS:83_000}
+	result, err := parsePlayAck(`{"protocol":1,"type":"play_ack","transferId":"tx-1","accepted":true,"state":"duplicate","deviceId":"tv-1","displayName":"客厅电视","seriesTitle":"测试短剧","episode":3,"positionMs":83000}`, "tx-1", "tv-1", Device{DeviceID:"tv-1",DeviceType:"tv",Name:"红果 TV"}, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Accepted || result.State != "duplicate" {
+		t.Fatalf("duplicate response must never count as success: %+v", result)
+	}
+	result, err = parsePlayAck(`{"protocol":1,"type":"play_ack","transferId":"tx-2","accepted":true,"state":"playing","deviceId":"tv-1","displayName":"客厅电视","seriesTitle":"测试短剧","episode":3,"positionMs":83000}`, "tx-2", "tv-1", Device{DeviceID:"tv-1",DeviceType:"tv",Name:"红果 TV"}, request)
+	if err != nil || !result.Accepted || result.DeviceName != "客厅电视" || result.PositionMS != 83_000 {
+		t.Fatalf("enriched play ack not parsed: result=%+v err=%v", result, err)
+	}
+}
+
+func TestHandoffPositionUsesSharedSevenDayLimit(t *testing.T) {
+	s := New()
+	_, err := s.Handoff(context.Background(), HandoffRequest{
+		DeviceID:"tv", SeriesID:"series", Episode:1, PositionMS:maxHandoffPositionMS + 1,
+	})
+	if err == nil {
+		t.Fatal("position beyond the shared seven-day protocol limit must be rejected")
+	}
+}
+
 }

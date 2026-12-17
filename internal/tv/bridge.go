@@ -23,6 +23,8 @@ const (
 	phoneServiceType = "_kaixinguo-handoff._tcp.local."
 	mdnsAddress = "224.0.0.251:5353"
 	protocolV1 = 1
+	maxHandoffLineBytes = 8 * 1024
+	maxHandoffPositionMS int64 = 7 * 24 * 60 * 60 * 1000
 )
 
 type Device struct {
@@ -35,19 +37,65 @@ type Device struct {
 	ServiceName string `json:"service_name"`
 	Host string `json:"host"`
 	Port int `json:"port"`
+	Platform string `json:"platform,omitempty"`
+	AppName string `json:"app_name,omitempty"`
+	AppVersion string `json:"app_version,omitempty"`
+	InfoHydrated bool `json:"info_hydrated"`
 }
 
 type HandoffRequest struct {
 	DeviceID string `json:"device_id"`
 	SeriesID string `json:"series_id"`
+	SeriesTitle string `json:"series_title,omitempty"`
 	Episode int `json:"episode"`
 	PositionMS int64 `json:"position_ms"`
+	SenderName string `json:"sender_name,omitempty"`
+	SenderDeviceID string `json:"sender_device_id,omitempty"`
+	SenderDeviceType string `json:"sender_device_type,omitempty"`
+	SenderPlatform string `json:"sender_platform,omitempty"`
 }
 
 type HandoffResult struct {
 	Accepted bool `json:"accepted"`
+	State string `json:"state,omitempty"`
 	Message string `json:"message"`
 	DeviceName string `json:"device_name"`
+	DeviceID string `json:"device_id,omitempty"`
+	DeviceType string `json:"device_type,omitempty"`
+	SeriesTitle string `json:"series_title,omitempty"`
+	Episode int `json:"episode,omitempty"`
+	PositionMS int64 `json:"position_ms,omitempty"`
+}
+
+type deviceInfoAck struct {
+	Protocol int `json:"protocol"`
+	Type string `json:"type"`
+	TransferID string `json:"transferId"`
+	Accepted bool `json:"accepted"`
+	DeviceID string `json:"deviceId"`
+	DisplayName string `json:"displayName"`
+	Manufacturer string `json:"manufacturer"`
+	Model string `json:"model"`
+	ShortCode string `json:"shortCode"`
+	DeviceType string `json:"deviceType"`
+	Platform string `json:"platform"`
+	AppName string `json:"appName"`
+	AppVersion string `json:"appVersion"`
+}
+
+type playAck struct {
+	Protocol int `json:"protocol"`
+	Type string `json:"type"`
+	TransferID string `json:"transferId"`
+	Accepted bool `json:"accepted"`
+	State string `json:"state"`
+	Message string `json:"message"`
+	DeviceID string `json:"deviceId"`
+	DisplayName string `json:"displayName"`
+	DeviceType string `json:"deviceType"`
+	SeriesTitle string `json:"seriesTitle"`
+	Episode int `json:"episode"`
+	PositionMS int64 `json:"positionMs"`
 }
 
 type Service struct {
@@ -252,13 +300,18 @@ loop:
 		}
 	}
 
-	devices:=state.devices()
+	devices:=hydrateDeviceInfo(ctx,state.devices())
 	s.mu.Lock()
 	now:=time.Now()
 	for id,seen:=range s.seenAt {
 		if now.Sub(seen)>2*time.Minute {delete(s.seenAt,id);delete(s.devices,id)}
 	}
 	for _,device:=range devices {
+		for id,old:=range s.devices {
+			if old.ServiceName==device.ServiceName && old.DeviceType==device.DeviceType && id!=device.DeviceID {
+				delete(s.devices,id); delete(s.seenAt,id)
+			}
+		}
 		s.devices[device.DeviceID]=device
 		s.seenAt[device.DeviceID]=now
 	}
@@ -298,17 +351,21 @@ func (state *discoveryState) devices() []Device {
 		srv,ok:=state.srvs[instance]
 		if !ok || srv.port<1 || srv.port>65535 {continue}
 		attrs:=state.txt[instance]
-		if attrs["protocol"]!=fmt.Sprint(protocolV1) {continue}
 		deviceID:=strings.TrimSpace(attrs["deviceid"])
-		if deviceID=="" {continue}
 		host:=state.addresses[srv.host]
 		if host=="" {continue}
 		name:=strings.TrimSpace(attrs["label"])
 		if name=="" {name=strings.TrimSuffix(strings.Split(instance,".")[0],".")}
+		deviceType:=map[bool]string{true:"phone",false:"tv"}[state.serviceTypes[instance]==phoneServiceType]
+		if deviceType=="phone" && strings.EqualFold(strings.TrimSpace(attrs["devicetype"]),"tablet") {deviceType="tablet"}
+		infoHydrated:=attrs["protocol"]==fmt.Sprint(protocolV1) && deviceID!="" && name!="" &&
+			strings.TrimSpace(attrs["model"])!="" && strings.TrimSpace(attrs["code"])!="" && strings.TrimSpace(attrs["app"])!=""
+		serviceName:=strings.TrimSuffix(instance,".")
+		if deviceID=="" {deviceID=serviceName}
 		out=append(out,Device{
-			DeviceType:map[bool]string{true:"phone",false:"tv"}[state.serviceTypes[instance]==phoneServiceType],
-			DeviceID:deviceID,Name:name,Manufacturer:attrs["manufacturer"],Model:attrs["model"],
-			Code:attrs["code"],ServiceName:instance,Host:host,Port:srv.port,
+			DeviceType:deviceType,DeviceID:deviceID,Name:name,Manufacturer:attrs["manufacturer"],Model:attrs["model"],
+			Code:attrs["code"],ServiceName:serviceName,Host:host,Port:srv.port,
+			Platform:attrs["platform"],AppName:attrs["app"],AppVersion:attrs["version"],InfoHydrated:infoHydrated,
 		})
 	}
 	sort.Slice(out,func(i,j int)bool{return strings.ToLower(out[i].Name)<strings.ToLower(out[j].Name)})
@@ -317,7 +374,7 @@ func (state *discoveryState) devices() []Device {
 
 func (s *Service) Handoff(ctx context.Context,request HandoffRequest)(HandoffResult,error) {
 	if request.DeviceID=="" || len(request.SeriesID)==0 || len(request.SeriesID)>256 ||
-		request.Episode<1 || request.Episode>100000 || request.PositionMS<0 || request.PositionMS>86400000 {
+		request.Episode<1 || request.Episode>100000 || request.PositionMS<0 || request.PositionMS>maxHandoffPositionMS {
 		return HandoffResult{},fmt.Errorf("投屏请求参数无效")
 	}
 	s.mu.Lock()
@@ -332,9 +389,45 @@ func (s *Service) Handoff(ctx context.Context,request HandoffRequest)(HandoffRes
 	random:=make([]byte,16)
 	if _,err:=rand.Read(random);err!=nil {return HandoffResult{},err}
 	transferID:=hex.EncodeToString(random)
+	targetDeviceID:=strings.TrimSpace(device.DeviceID)
+	if !device.InfoHydrated {
+		probeCtx,cancel:=context.WithTimeout(ctx,2*time.Second)
+		info,probeErr:=queryDeviceInfo(probeCtx,device.Host,device.Port)
+		cancel()
+		if probeErr!=nil {
+			if targetDeviceID=="" || targetDeviceID==device.ServiceName {
+				return HandoffResult{},fmt.Errorf("无法读取目标设备身份，尚未发送播放任务：%w",probeErr)
+			}
+		} else {
+			device.DeviceID=info.DeviceID
+			device.Name=firstNonBlank(info.DisplayName,info.Model,device.Name)
+			device.Manufacturer=firstNonBlank(info.Manufacturer,device.Manufacturer)
+			device.Model=firstNonBlank(info.Model,device.Model)
+			device.Code=firstNonBlank(info.ShortCode,device.Code)
+			device.DeviceType=normalizedDeviceType(info.DeviceType,device.DeviceType)
+			device.Platform=firstNonBlank(info.Platform,device.Platform)
+			device.AppName=firstNonBlank(info.AppName,device.AppName)
+			device.AppVersion=firstNonBlank(info.AppVersion,device.AppVersion)
+			device.InfoHydrated=true
+			targetDeviceID=info.DeviceID
+			s.mu.Lock()
+			if request.DeviceID!=targetDeviceID {delete(s.devices,request.DeviceID);delete(s.seenAt,request.DeviceID)}
+			s.devices[targetDeviceID]=device
+			s.seenAt[targetDeviceID]=time.Now()
+			s.mu.Unlock()
+		}
+	}
+	if targetDeviceID=="" || targetDeviceID==device.ServiceName {
+		return HandoffResult{},fmt.Errorf("目标设备没有可验证的设备编号，尚未发送播放任务")
+	}
 	payload:=map[string]any{
-		"protocol":protocolV1,"type":"play","transferId":transferID,"targetDeviceId":device.DeviceID,
-		"seriesId":request.SeriesID,"episode":request.Episode,"positionMs":request.PositionMS,
+		"protocol":protocolV1,"type":"play","transferId":transferID,"targetDeviceId":targetDeviceID,
+		"seriesId":request.SeriesID,"seriesTitle":cleanProtocolText(request.SeriesTitle,120),
+		"episode":request.Episode,"positionMs":request.PositionMS,
+		"senderName":cleanProtocolText(request.SenderName,80),
+		"senderDeviceId":cleanProtocolText(request.SenderDeviceID,96),
+		"senderDeviceType":normalizedDeviceType(request.SenderDeviceType,"phone"),
+		"senderPlatform":cleanProtocolText(request.SenderPlatform,24),
 	}
 	body,err:=json.Marshal(payload)
 	if err!=nil {return HandoffResult{},err}
@@ -354,24 +447,130 @@ func (s *Service) Handoff(ctx context.Context,request HandoffRequest)(HandoffRes
 	}
 	stopCancel:=context.AfterFunc(ctx,func(){_ = conn.Close()})
 	defer stopCancel()
-	reader:=bufio.NewReaderSize(io.LimitReader(conn,8193),8192)
-	line,err:=reader.ReadString(10)
-	if err!=nil {return HandoffResult{},fmt.Errorf("电视没有返回投屏结果：%w",err)}
-	if len(line)>8192 {return HandoffResult{},fmt.Errorf("电视返回的数据超出限制")}
-	var reply struct {
-		Protocol int `json:"protocol"`
-		TransferID string `json:"transferId"`
-		Accepted bool `json:"accepted"`
-		Message string `json:"message"`
-		DeviceID string `json:"deviceId"`
+	reader:=bufio.NewReaderSize(io.LimitReader(conn,maxHandoffLineBytes+1),maxHandoffLineBytes+1)
+	line,err:=reader.ReadString('\n')
+	if err!=nil {return HandoffResult{},fmt.Errorf("目标设备没有返回接力结果：%w",err)}
+	if len(line)>maxHandoffLineBytes {return HandoffResult{},fmt.Errorf("目标设备返回的数据超出限制")}
+	var reply playAck
+	if err:=json.Unmarshal([]byte(strings.TrimSuffix(line,"\n")),&reply);err!=nil {return HandoffResult{},fmt.Errorf("接力回执格式无效")}
+	if reply.Protocol!=protocolV1 || reply.TransferID!=transferID ||
+		(reply.DeviceID!="" && reply.DeviceID!=targetDeviceID) {
+		return HandoffResult{},fmt.Errorf("接力回执校验失败，播放结果未知")
 	}
-	if err:=json.Unmarshal([]byte(line),&reply);err!=nil {return HandoffResult{},fmt.Errorf("电视返回的数据格式无效")}
-	if reply.Protocol!=protocolV1 || reply.TransferID!=transferID || (reply.DeviceID!="" && reply.DeviceID!=device.DeviceID) {
-		return HandoffResult{},fmt.Errorf("电视回执校验失败，播放结果未知")
+	state:=strings.ToLower(strings.TrimSpace(reply.State))
+	accepted:=reply.Accepted
+	if state!="" && state!="playing" {accepted=false}
+	if state=="" {if accepted {state="playing"} else {state="rejected"}}
+	name:=firstNonBlank(reply.DisplayName,device.Name)
+	message:=cleanProtocolText(reply.Message,240)
+	if message=="" {if accepted {message=fmt.Sprintf("%s 已确认开始播放",name)} else {message=fmt.Sprintf("%s 未能开始播放",name)}}
+	title:=firstNonBlank(reply.SeriesTitle,request.SeriesTitle)
+	episode:=reply.Episode
+	if episode<1 {episode=request.Episode}
+	position:=reply.PositionMS
+	if position<0 || position>maxHandoffPositionMS {position=request.PositionMS}
+	return HandoffResult{
+		Accepted:accepted,State:state,Message:message,DeviceName:name,DeviceID:reply.DeviceID,
+		DeviceType:normalizedDeviceType(reply.DeviceType,device.DeviceType),SeriesTitle:title,
+		Episode:episode,PositionMS:position,
+	},nil
+}
+
+func hydrateDeviceInfo(ctx context.Context, devices []Device) []Device {
+	if len(devices)==0 || ctx.Err()!=nil { return devices }
+	probeCtx,cancel:=context.WithTimeout(ctx,650*time.Millisecond)
+	defer cancel()
+	var wg sync.WaitGroup
+	sem:=make(chan struct{},4)
+	for i:=range devices {
+		if devices[i].InfoHydrated || !isLocalAddress(devices[i].Host) { continue }
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			select { case sem<-struct{}{}: case <-probeCtx.Done(): return }
+			defer func(){ <-sem }()
+			info,err:=queryDeviceInfo(probeCtx,devices[index].Host,devices[index].Port)
+			if err!=nil { return }
+			old:=devices[index]
+			devices[index]=Device{
+				DeviceType:normalizedDeviceType(info.DeviceType,old.DeviceType),DeviceID:info.DeviceID,
+				Name:firstNonBlank(info.DisplayName,info.Model,old.Name),
+				Manufacturer:firstNonBlank(info.Manufacturer,old.Manufacturer),Model:firstNonBlank(info.Model,old.Model),
+				Code:firstNonBlank(info.ShortCode,old.Code),ServiceName:old.ServiceName,Host:old.Host,Port:old.Port,
+				Platform:firstNonBlank(info.Platform,old.Platform),AppName:firstNonBlank(info.AppName,old.AppName),
+				AppVersion:firstNonBlank(info.AppVersion,old.AppVersion),InfoHydrated:true,
+			}
+		}(i)
 	}
-	message:=strings.TrimSpace(reply.Message)
-	if message=="" {if reply.Accepted {message="电视已确认开始播放"} else {message="电视暂时无法播放"}}
-	return HandoffResult{Accepted:reply.Accepted,Message:message,DeviceName:device.Name},nil
+	wg.Wait()
+	return devices
+}
+
+func isLocalAddress(host string) bool {
+	ip,err:=netip.ParseAddr(strings.TrimSpace(host))
+	return err==nil && (ip.IsPrivate() || ip.IsLinkLocalUnicast())
+}
+
+func queryDeviceInfo(ctx context.Context,host string,port int) (deviceInfoAck,error) {
+	var info deviceInfoAck
+	if !isLocalAddress(host) || port<1 || port>65535 { return info,fmt.Errorf("目标不是有效的局域网设备") }
+	random:=make([]byte,16)
+	if _,err:=rand.Read(random);err!=nil { return info,err }
+	probeID:=hex.EncodeToString(random)
+	body,err:=json.Marshal(map[string]any{"protocol":protocolV1,"type":"device_info","transferId":probeID})
+	if err!=nil { return info,err }
+	body=append(body,'\n')
+	dialer:=net.Dialer{Timeout:700*time.Millisecond}
+	conn,err:=dialer.DialContext(ctx,"tcp",net.JoinHostPort(host,fmt.Sprint(port)))
+	if err!=nil { return info,err }
+	defer conn.Close()
+	deadline:=time.Now().Add(700*time.Millisecond)
+	if d,ok:=ctx.Deadline();ok && d.Before(deadline) { deadline=d }
+	_ = conn.SetDeadline(deadline)
+	if _,err:=conn.Write(body);err!=nil { return info,err }
+	reader:=bufio.NewReaderSize(io.LimitReader(conn,maxHandoffLineBytes+1),maxHandoffLineBytes+1)
+	line,err:=reader.ReadString('\n')
+	if err!=nil { return info,err }
+	if len(line)>maxHandoffLineBytes { return info,fmt.Errorf("设备信息回执超过大小限制") }
+	if err:=json.Unmarshal([]byte(strings.TrimSuffix(line,"\n")),&info);err!=nil { return info,fmt.Errorf("设备信息回执格式无效") }
+	if info.Protocol!=protocolV1 || info.Type!="device_info_ack" || info.TransferID!=probeID ||
+		!info.Accepted || strings.TrimSpace(info.DeviceID)=="" { return info,fmt.Errorf("设备信息回执校验失败") }
+	info.DeviceID=cleanProtocolText(info.DeviceID,96)
+	info.DisplayName=cleanProtocolText(info.DisplayName,80)
+	info.Manufacturer=cleanProtocolText(info.Manufacturer,60)
+	info.Model=cleanProtocolText(info.Model,80)
+	info.ShortCode=cleanProtocolText(info.ShortCode,12)
+	if strings.TrimSpace(info.DeviceType)!="" { info.DeviceType=normalizedDeviceType(info.DeviceType,"phone") }
+	info.Platform=cleanProtocolText(info.Platform,24)
+	info.AppName=cleanProtocolText(info.AppName,60)
+	info.AppVersion=cleanProtocolText(info.AppVersion,32)
+	return info,nil
+}
+
+func normalizedDeviceType(value,fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "tv": return "tv"
+	case "tablet","ipad": return "tablet"
+	case "phone": return "phone"
+	default:
+		switch strings.ToLower(strings.TrimSpace(fallback)) {
+		case "tv": return "tv"
+		case "tablet","ipad": return "tablet"
+		default: return "phone"
+		}
+	}
+}
+
+func firstNonBlank(values ...string) string {
+	for _,value:=range values { if v:=strings.TrimSpace(value);v!="" { return v } }
+	return ""
+}
+
+func cleanProtocolText(value string,limit int) string {
+	value=strings.NewReplacer("\r"," ","\n"," ").Replace(value)
+	runes:=[]rune(strings.TrimSpace(value))
+	if len(runes)>limit { runes=runes[:limit] }
+	return string(runes)
 }
 
 func buildPTRQuery(name string) []byte { return buildDNSQuery(name,12) }

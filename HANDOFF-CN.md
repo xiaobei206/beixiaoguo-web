@@ -1,5 +1,14 @@
 # 贝小果交接索引
 
+## 2026-12-18 · v0.1.55 通用接力协议 v1（源码提交，CI / N1 实测待确认）
+
+- N1 Go 局域网桥接与 Android / iOS / TV 共用协议字段：独立 `device_info/device_info_ack`；播放请求附带 `seriesTitle`、`senderName`、`senderDeviceId`、`senderDeviceType`、`senderPlatform`；回执返回 `state`、设备身份、剧名、集数和进度。
+- TXT 缺失的 mDNS 服务仍进入待探测列表，TCP 探测受局域网 IP 校验、650ms 发现探测预算、连接超时和 8KiB 行长度限制保护；探测连接只发送 `device_info`，不会触发播放。
+- N1 根据 `transferId` / 目标 ID 核对播放回执；接收端提供 `state` 时，只有 `playing` 算成功，重复/取消/失败状态不会被错误显示为成功。进度上限与 Android/iOS 统一为七天。
+- 网页发送端增加浏览器平台、类型、名称与稳定本机 ID 元数据；接力成功回显优先采用接收端实际消息，并在收到确认后才暂停本机播放器。
+- 此提交不等于 CI 已通过，也不等于 N1 已安装。需检查 Go race 单测、JS 语法/UI 冒烟、ARM64/AMD64 构建和真实设备互通。
+
+
 | 文件 | 用途 |
 |---|---|
 | [README.md](README.md) | 项目定位、N1 安装和更新说明 |

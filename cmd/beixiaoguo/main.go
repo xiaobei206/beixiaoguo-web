@@ -19,7 +19,7 @@ import (
 )
 
 // Version is kept in sync with the release VERSION file.
-var version = "0.1.54"
+var version = "0.1.55"
 
 func main() {
 	logger := log.New(os.Stdout, "[beixiaoguo] ", log.LstdFlags|log.Lmicroseconds)

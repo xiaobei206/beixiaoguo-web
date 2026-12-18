@@ -339,7 +339,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		stage = "disk-token-recovery"
 		if p.disk != nil {
 			if cached, contentType, ok := p.disk.loadByPrefix(token); ok {
-				writeImageResponse(w, r, cached, contentType, "")
+				etag := p.cacheDiskRecovered(token, cached, contentType)
+				writeImageResponse(w, r, cached, contentType, etag)
 				return
 			}
 		}
@@ -362,6 +363,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		pathHint = summarizePathHint(source)
 	}
 	p.mu.Unlock()
+	if !fresh && source == "" && p.disk != nil {
+		if cached, recoveredType, ok := p.disk.loadByPrefix(token); ok {
+			etag := p.cacheDiskRecovered(token, cached, recoveredType)
+			writeImageResponse(w, r, cached, recoveredType, etag)
+			return
+		}
+	}
 	if fresh {
 		stage = "ram-hit"
 	} else {
@@ -1123,6 +1131,27 @@ func (p *Proxy) cacheRAM(item *entry, body []byte, contentType string) string {
 func imageETag(body []byte) string {
 	sum := sha256.Sum256(body)
 	return "\"" + hex.EncodeToString(sum[:]) + "\""
+}
+
+func (p *Proxy) cacheDiskRecovered(token string, body []byte, contentType string) string {
+	etag := imageETag(body)
+	if !isBrowserDecodableImageData(body, contentType) { return etag }
+	now := time.Now()
+	p.mu.Lock()
+	item := p.byToken[token]
+	if item == nil {
+		item = &entry{token: token, expiresAt: now.Add(entryLifetime)}
+		p.byToken[token] = item
+	}
+	if item.expiresAt.Before(now) { item.expiresAt = now.Add(entryLifetime) }
+	delta := int64(len(body)) - int64(len(item.body))
+	item.body, item.contentType, item.etag = body, contentType, etag
+	item.cachedAt, item.lastUsed = now, now
+	item.failedUntil, item.failedErr = time.Time{}, nil
+	p.cacheBytes += delta
+	p.evictLocked(item.token)
+	p.mu.Unlock()
+	return etag
 }
 
 func (p *Proxy) cacheFetched(item *entry, body []byte, contentType string, generation uint64) ([]byte, string, string, error) {

@@ -1913,6 +1913,8 @@
   }
 
   function stopPlayback() {
+    saveCurrentProgress(true);
+    cancelCastPickerRequest(false);
     state.playback.requestId++;
     standbyArmedForRequestId=0;
     proxyPrewarmArmedForRequestId=0;
@@ -2203,13 +2205,18 @@
     try{return Math.max(0,Number(localStorage.getItem("beixiaoguo.progress:"+id+":"+episodeID))||0);}catch(_){return 0;}
   }
   let lastProgressSavedAt=0;
-  function saveCurrentProgress() {
+  function saveCurrentProgress(force) {
     const video=$("#web-player"),p=state.playback;
-    if(!video||video.paused||p.index<0||!p.seriesId||!Number.isFinite(video.currentTime))return;
-    const now=Date.now();if(now-lastProgressSavedAt<8000)return;lastProgressSavedAt=now;
+    if(!video||p.index<0||!p.seriesId||!Number.isFinite(video.currentTime))return;
+    if(!force) {
+      if(video.paused)return;
+      const now=Date.now();if(now-lastProgressSavedAt<8000)return;lastProgressSavedAt=now;
+    } else {
+      lastProgressSavedAt=Date.now();
+    }
     const ep=p.episodes[p.index];if(!ep||!ep.id)return;
     try {
-      localStorage.setItem("beixiaoguo.progress:"+p.seriesId+":"+ep.id,String(Math.floor(video.currentTime)));
+      localStorage.setItem("beixiaoguo.progress:"+p.seriesId+":"+ep.id,String(Math.floor(Math.max(0,video.currentTime))));
       saveLastEpisode(p.seriesId,ep.number||p.index+1);
     } catch(_){}
   }
@@ -2470,7 +2477,7 @@
       if(!active()){try{v.pause();}catch(_){}resetStandbyToStart(v);return;}
       setPlaybackActivity(true);syncPlaybackStatus("正在播放");setMediaSessionPlaybackState("playing");
     });
-    v.addEventListener("pause",()=>{if(active()){endTemporaryBoost();setPlaybackActivity(false);syncPlaybackStatus();setMediaSessionPlaybackState("paused");}});
+    v.addEventListener("pause",()=>{if(active()){saveCurrentProgress(true);endTemporaryBoost();setPlaybackActivity(false);syncPlaybackStatus();setMediaSessionPlaybackState("paused");}});
     v.addEventListener("ratechange",()=>{if(active()){syncPlaybackStatus();updateMediaSessionPositionState();}});
     v.addEventListener("timeupdate",()=>{
       if(!active()){
@@ -2480,7 +2487,7 @@
       updateMediaSessionPositionState();saveCurrentProgress();maybeScheduleNearEndPrewarm(v);
     });
     v.addEventListener("durationchange",()=>{if(active())updateMediaSessionPositionState();});
-    v.addEventListener("seeked",()=>{if(active()){updateMediaSessionPositionState();maybeScheduleNearEndPrewarm(v);}});
+    v.addEventListener("seeked",()=>{if(active()){saveCurrentProgress(true);updateMediaSessionPositionState();maybeScheduleNearEndPrewarm(v);}});
     v.addEventListener("loadedmetadata",()=>{if(active()){syncPictureInPictureButton();updateMediaSessionPositionState();}});
     v.addEventListener("enterpictureinpicture",()=>{if(active()){syncPictureInPictureButton();syncPictureInPictureHoldButton();}});
     v.addEventListener("leavepictureinpicture",()=>{if(active()){endTemporaryBoost();syncPictureInPictureButton();syncPictureInPictureHoldButton();}});
@@ -2549,6 +2556,7 @@
   }
 
   function playEpisodeAt(index,resumeAt){
+    cancelCastPickerRequest(false);
     const episode=state.playback.episodes[index];
     if(!episode||episode.playable===false||!episode.id)return;
     const activeBackend=state.playback.activeBackend||getPlaybackBackend();
@@ -2796,76 +2804,143 @@
     });
   }
 
+  let castPickerSequence = 0;
+  let castAbortController = null;
+  let castResumePlayback = null;
+
+  function cancelCastPickerRequest(resumePlayback) {
+    castPickerSequence++;
+    if (castAbortController) {
+      try { castAbortController.abort(); } catch (_) {}
+      castAbortController = null;
+    }
+    const resume = castResumePlayback;
+    castResumePlayback = null;
+    if (resumePlayback && typeof resume === "function") {
+      try { resume(); } catch (_) {}
+    }
+  }
+
   function getHandoffSenderIdentity() {
     const ua = navigator.userAgent || "";
     const isIPad = /iPad/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     const isIPhone = /iPhone|iPod/.test(ua);
     const isAndroid = /Android/i.test(ua);
     const platform = isIPad || isIPhone ? "ios" : (isAndroid ? "android" : "web");
-    const senderDeviceType = isIPad ? "tablet" : "phone";
-    const senderName = isIPad ? "iPad 浏览器" : (isIPhone ? "iPhone 浏览器" : (isAndroid ? "Android 浏览器" : "桌面浏览器"));
-    let senderDeviceId = "";
+    const sender_device_type = isIPad ? "tablet" : "phone";
+    const sender_name = isIPad ? "iPad 浏览器" : (isIPhone ? "iPhone 浏览器" : (isAndroid ? "Android 浏览器" : "桌面浏览器"));
+    let sender_device_id = "";
     try {
-      senderDeviceId = localStorage.getItem("beixiaoguo.handoff.deviceID") || "";
-      if (!senderDeviceId) {
-        senderDeviceId = globalThis.crypto?.randomUUID?.() || ("web-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2));
-        localStorage.setItem("beixiaoguo.handoff.deviceID", senderDeviceId);
+      sender_device_id = localStorage.getItem("beixiaoguo.handoff.deviceID") || "";
+      if (!sender_device_id) {
+        sender_device_id = globalThis.crypto?.randomUUID?.() || ("web-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2));
+        localStorage.setItem("beixiaoguo.handoff.deviceID", sender_device_id);
       }
     } catch (_) {
-      senderDeviceId = globalThis.crypto?.randomUUID?.() || ("web-" + Date.now().toString(36));
+      sender_device_id = globalThis.crypto?.randomUUID?.() || ("web-" + Date.now().toString(36));
     }
-    return { senderName, senderDeviceId, senderDeviceType, senderPlatform: platform };
+    return { sender_name, sender_device_id, sender_device_type, sender_platform: platform };
+  }
+
+  function clampHandoffPositionSeconds(position, duration) {
+    const pos = Number(position);
+    if (!Number.isFinite(pos) || pos <= 0) return 0;
+    const dur = Number(duration);
+    if (Number.isFinite(dur) && dur > 2 && pos >= dur - 1.5) return Math.max(0, dur - 2);
+    return pos;
   }
 
   async function openCastPicker() {
+    cancelCastPickerRequest(true);
     const playback = state.playback;
     const episode = playback.episodes[playback.index];
     if (!episode || !playback.seriesId) {
       showToast("请先播放一集，再发起设备接力");
       return;
     }
+    const targetSeriesId = playback.seriesId;
+    const targetEpisodeId = String(episode.id || "");
+    const targetEpisodeNumber = Number(episode.number) || playback.index + 1;
+    const targetSeriesTitle = String(playback.seriesTitle || "").slice(0, 120);
     const dialog = $("#cast-dialog");
     const content = $("#cast-dialog-content");
+    const controller = new AbortController();
+    const seq = ++castPickerSequence;
+    castAbortController = controller;
+    const isSameActiveEpisode = () => {
+      const current = state.playback.episodes[state.playback.index];
+      return state.playback.seriesId === targetSeriesId &&
+        String(current && current.id || "") === targetEpisodeId;
+    };
     content.innerHTML = '<div class="empty-state">正在搜索局域网内可接力的设备…</div>';
     if (!dialog.open) dialog.showModal();
     try {
-      const result = await request("/api/v1/tv/devices");
+      const result = await request("/api/v1/tv/devices", { signal: controller.signal });
+      if (seq !== castPickerSequence || controller.signal.aborted || !dialog.open || !isSameActiveEpisode()) return;
       const devices = result.devices || [];
       if (!devices.length) {
         content.innerHTML = '<div class="cast-empty">' + escapeHTML(result.message || "没有发现可接力设备。请在目标设备开启接力播放，并确保它与 N1 位于同一局域网。") + '</div>';
         return;
       }
-      content.innerHTML = devices.map((device) =>
-        '<button type="button" class="cast-device" data-device-id="' + escapeHTML(device.device_id) + '">' +
-        '<span class="cast-tv-icon">' + (device.device_type === "tablet" ? "📲" : (device.device_type === "phone" ? "📱" : "▣")) + '</span><span><strong>' + escapeHTML(device.name || (device.device_type === "tablet" ? "平板" : (device.device_type === "phone" ? "手机" : "电视"))) + '</strong>' +
-        '<small>' + escapeHTML([device.manufacturer,device.model,device.code ? "编号 " + device.code : ""].filter(Boolean).join(" · ")) + '</small></span><span class="cast-chevron">›</span></button>'
-      ).join("");
+      content.innerHTML = devices.map((device) => {
+        const subParts = [
+          device.manufacturer,
+          device.model && device.model !== device.name ? device.model : "",
+          device.code ? "编号 " + device.code : ""
+        ].filter(Boolean);
+        return '<button type="button" class="cast-device" data-device-id="' + escapeHTML(device.device_id) + '">' +
+          '<span class="cast-tv-icon">' + (device.device_type === "tablet" ? "📲" : (device.device_type === "phone" ? "📱" : "▣")) + '</span><span><strong>' +
+          escapeHTML(device.name || (device.device_type === "tablet" ? "平板" : (device.device_type === "phone" ? "手机" : "电视"))) + '</strong>' +
+          '<small>' + escapeHTML(subParts.join(" · ")) + '</small></span><span class="cast-chevron">›</span></button>';
+      }).join("");
       content.querySelectorAll(".cast-device").forEach((button) => {
         button.addEventListener("click", async () => {
+          if (button.disabled || seq !== castPickerSequence || controller.signal.aborted || !isSameActiveEpisode()) return;
           content.querySelectorAll("button").forEach((item) => { item.disabled = true; });
           button.classList.add("sending");
-          const position = Math.max(0, Number($("#web-player").currentTime) || 0);
+          const video = $("#web-player");
+          const wasPlaying = !!(video && !video.paused && !video.ended);
+          const position = clampHandoffPositionSeconds(video && video.currentTime, video && video.duration);
+          const resumeIfNeeded = () => {
+            if (!wasPlaying || !isSameActiveEpisode()) return;
+            const currentVideo = $("#web-player");
+            if (currentVideo && currentVideo.paused) {
+              const pending = currentVideo.play();
+              if (pending && typeof pending.catch === "function") pending.catch(() => {});
+            }
+          };
+          castResumePlayback = resumeIfNeeded;
+          if (wasPlaying && video) { try { video.pause(); } catch (_) {} }
           try {
             const reply = await request("/api/v1/tv/handoff", {
-              method:"POST",
-              headers:{"Content-Type":"application/json"},
-              body:JSON.stringify({
-                device_id:button.dataset.deviceId,
-                series_id:playback.seriesId,
-                series_title:String(playback.seriesTitle || "").slice(0, 120),
-                episode:Number(episode.number) || playback.index + 1,
-                position_ms:Math.round(position * 1000),
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                device_id: button.dataset.deviceId,
+                series_id: targetSeriesId,
+                series_title: targetSeriesTitle,
+                episode: targetEpisodeNumber,
+                position_ms: Math.floor(position * 1000),
                 ...getHandoffSenderIdentity()
               })
             });
+            if (seq !== castPickerSequence || controller.signal.aborted || !dialog.open || !isSameActiveEpisode()) return;
+            if (reply.device_id) button.dataset.deviceId = reply.device_id;
             if (reply.accepted) {
-              $("#web-player").pause();
+              if (isSameActiveEpisode()) {
+                const currentVideo = $("#web-player");
+                if (currentVideo) currentVideo.pause();
+              }
+              castResumePlayback = null;
               const peerName = reply.device_name || "目标设备";
               const title = reply.series_title ? "《" + reply.series_title + "》" : "";
               const episodeText = reply.episode ? "第 " + reply.episode + " 集" : "";
               showToast(reply.message || ("接力成功：" + peerName + " 已开始播放 " + title + episodeText));
               dialog.close();
             } else {
+              resumeIfNeeded();
+              if (castResumePlayback === resumeIfNeeded) castResumePlayback = null;
               content.querySelectorAll(".cast-device").forEach((item) => {
                 item.disabled = false;
                 item.classList.remove("sending");
@@ -2873,6 +2948,10 @@
               showToast(reply.message || "目标设备没有接受播放任务");
             }
           } catch (error) {
+            if (error && error.name === "AbortError") return;
+            if (seq !== castPickerSequence || !dialog.open || !isSameActiveEpisode()) return;
+            resumeIfNeeded();
+            if (castResumePlayback === resumeIfNeeded) castResumePlayback = null;
             content.querySelectorAll(".cast-device").forEach((item) => {
               item.disabled = false;
               item.classList.remove("sending");
@@ -2882,9 +2961,15 @@
         });
       });
     } catch (error) {
+      if (error && error.name === "AbortError") return;
+      if (seq !== castPickerSequence || !dialog.open || !isSameActiveEpisode()) return;
       content.innerHTML = '<div class="cast-empty">' + escapeHTML(error.message || "设备搜索失败") + '</div>';
     }
   }
+
+  $("#cast-dialog").addEventListener("close", () => {
+    cancelCastPickerRequest(true);
+  });
 
   function toggleFavorite(item) {
     const index = state.favorites.findIndex((entry) => entry.id === item.id);
@@ -3207,7 +3292,7 @@
       button.disabled = false;
     }
   });
-  window.addEventListener("pagehide",()=>{setPlaybackActivity(false);abortEpisodePreloads();proxyPrewarmArmedForRequestId=0;clearProxyPrewarmCache();stopRouteBPlayback().catch(()=>{});stopRouteBStandby().catch(()=>{});if(episodeCacheModulePromise)episodeCacheModulePromise.then(m=>m.clear()).catch(()=>{});});
+  window.addEventListener("pagehide",()=>{saveCurrentProgress(true);cancelCastPickerRequest(false);setPlaybackActivity(false);abortEpisodePreloads();proxyPrewarmArmedForRequestId=0;clearProxyPrewarmCache();stopRouteBPlayback().catch(()=>{});stopRouteBStandby().catch(()=>{});if(episodeCacheModulePromise)episodeCacheModulePromise.then(m=>m.clear()).catch(()=>{});});
 
   fetch("/api/v1/settings",{cache:"no-store",headers:{"Accept":"application/json"}}).then(r=>r.ok?r.json():null).then(d=>{if(d&&d.settings)applyDebugMode(d.settings.debug_enabled);}).catch(()=>{});
   const startupRoute=parseWatchRoute();

@@ -11,6 +11,8 @@ on:
       - internal/media/**
       - internal/tv/**
       - internal/webui/**
+      - internal/cenc/**
+      - cmd/cenc-wasm/**
       - scripts/build-cenc-wasm.sh
       - scripts/check-ui-startup.mjs
       - scripts/install-n1.sh
@@ -40,6 +42,16 @@ jobs:
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Refuse to overwrite an existing release
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/v${VERSION}" >/dev/null 2>&1; then
+            echo "::error::Release v${VERSION} already exists; bump VERSION before publishing new source changes." >&2
+            exit 1
+          fi
       - name: Resolve modules
         run: go mod tidy
       - name: Build Route B CENC WebAssembly assets
@@ -80,7 +92,7 @@ jobs:
           generate_release_notes: true
           make_latest: true
           fail_on_unmatched_files: true
-          overwrite_files: true
+          overwrite_files: false
           body: |
             ## 贝小果 v${{ steps.meta.outputs.version }}
 

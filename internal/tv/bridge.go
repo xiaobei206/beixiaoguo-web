@@ -382,8 +382,7 @@ func (s *Service) Handoff(ctx context.Context,request HandoffRequest)(HandoffRes
 	seen:=s.seenAt[request.DeviceID]
 	s.mu.Unlock()
 	if !ok || time.Since(seen)>2*time.Minute {return HandoffResult{},fmt.Errorf("电视设备列表已过期，请重新搜索")}
-	ip,err:=netip.ParseAddr(device.Host)
-	if err!=nil || !(ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+	if !isLocalAddress(device.Host) {
 		return HandoffResult{},fmt.Errorf("电视地址不是局域网地址")
 	}
 	random:=make([]byte,16)
@@ -410,11 +409,7 @@ func (s *Service) Handoff(ctx context.Context,request HandoffRequest)(HandoffRes
 			device.AppVersion=firstNonBlank(info.AppVersion,device.AppVersion)
 			device.InfoHydrated=true
 			targetDeviceID=info.DeviceID
-			s.mu.Lock()
-			if request.DeviceID!=targetDeviceID {delete(s.devices,request.DeviceID);delete(s.seenAt,request.DeviceID)}
-			s.devices[targetDeviceID]=device
-			s.seenAt[targetDeviceID]=time.Now()
-			s.mu.Unlock()
+			s.cacheHydratedDevice(request.DeviceID, targetDeviceID, device)
 		}
 	}
 	if targetDeviceID=="" || targetDeviceID==device.ServiceName {
@@ -451,29 +446,19 @@ func (s *Service) Handoff(ctx context.Context,request HandoffRequest)(HandoffRes
 	line,err:=reader.ReadString('\n')
 	if err!=nil {return HandoffResult{},fmt.Errorf("目标设备没有返回接力结果：%w",err)}
 	if len(line)>maxHandoffLineBytes {return HandoffResult{},fmt.Errorf("目标设备返回的数据超出限制")}
-	var reply playAck
-	if err:=json.Unmarshal([]byte(strings.TrimSuffix(line,"\n")),&reply);err!=nil {return HandoffResult{},fmt.Errorf("接力回执格式无效")}
-	if reply.Protocol!=protocolV1 || reply.TransferID!=transferID ||
-		(reply.DeviceID!="" && reply.DeviceID!=targetDeviceID) {
-		return HandoffResult{},fmt.Errorf("接力回执校验失败，播放结果未知")
+	return parsePlayAck(strings.TrimSuffix(line, "\n"), transferID, targetDeviceID, device, request)
+}
+
+func (s *Service) cacheHydratedDevice(requestedID, targetDeviceID string, device Device) {
+	now := time.Now()
+	s.mu.Lock()
+	s.devices[targetDeviceID] = device
+	s.seenAt[targetDeviceID] = now
+	if requestedID != "" && requestedID != targetDeviceID {
+		s.devices[requestedID] = device
+		s.seenAt[requestedID] = now
 	}
-	state:=strings.ToLower(strings.TrimSpace(reply.State))
-	accepted:=reply.Accepted
-	if state!="" && state!="playing" {accepted=false}
-	if state=="" {if accepted {state="playing"} else {state="rejected"}}
-	name:=firstNonBlank(reply.DisplayName,device.Name)
-	message:=cleanProtocolText(reply.Message,240)
-	if message=="" {if accepted {message=fmt.Sprintf("%s 已确认开始播放",name)} else {message=fmt.Sprintf("%s 未能开始播放",name)}}
-	title:=firstNonBlank(reply.SeriesTitle,request.SeriesTitle)
-	episode:=reply.Episode
-	if episode<1 {episode=request.Episode}
-	position:=reply.PositionMS
-	if position<0 || position>maxHandoffPositionMS {position=request.PositionMS}
-	return HandoffResult{
-		Accepted:accepted,State:state,Message:message,DeviceName:name,DeviceID:reply.DeviceID,
-		DeviceType:normalizedDeviceType(reply.DeviceType,device.DeviceType),SeriesTitle:title,
-		Episode:episode,PositionMS:position,
-	},nil
+	s.mu.Unlock()
 }
 
 func parseDeviceInfoAck(line, probeID string) (deviceInfoAck, error) {
@@ -585,12 +570,37 @@ func hydrateDeviceInfo(ctx context.Context, devices []Device) []Device {
 		}(i)
 	}
 	wg.Wait()
-	return devices
+	return deduplicateHydratedDevices(devices)
+}
+
+func deduplicateHydratedDevices(devices []Device) []Device {
+	dedup := make(map[string]Device, len(devices))
+	for _, d := range devices {
+		key := strings.TrimSpace(d.DeviceID)
+		if key != "" {
+			key = "device:" + key
+		} else {
+			key = "address:" + net.JoinHostPort(strings.TrimSpace(d.Host), fmt.Sprint(d.Port))
+		}
+		if existing, ok := dedup[key]; !ok || (!existing.InfoHydrated && d.InfoHydrated) {
+			dedup[key] = d
+		}
+	}
+	out := make([]Device, 0, len(dedup))
+	for _, d := range dedup { out = append(out, d) }
+	sort.Slice(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+		if a == b { return out[i].DeviceID < out[j].DeviceID }
+		return a < b
+	})
+	return out
 }
 
 func isLocalAddress(host string) bool {
-	ip,err:=netip.ParseAddr(strings.TrimSpace(host))
-	return err==nil && (ip.IsPrivate() || ip.IsLinkLocalUnicast())
+	ip, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil { return false }
+	if ip.Is6() && ip.IsLinkLocalUnicast() && ip.Zone() == "" { return false }
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
 
 func queryDeviceInfo(ctx context.Context,host string,port int) (deviceInfoAck,error) {
@@ -606,6 +616,8 @@ func queryDeviceInfo(ctx context.Context,host string,port int) (deviceInfoAck,er
 	conn,err:=dialer.DialContext(ctx,"tcp",net.JoinHostPort(host,fmt.Sprint(port)))
 	if err!=nil { return info,err }
 	defer conn.Close()
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
 	deadline:=time.Now().Add(700*time.Millisecond)
 	if d,ok:=ctx.Deadline();ok && d.Before(deadline) { deadline=d }
 	_ = conn.SetDeadline(deadline)
@@ -614,19 +626,7 @@ func queryDeviceInfo(ctx context.Context,host string,port int) (deviceInfoAck,er
 	line,err:=reader.ReadString('\n')
 	if err!=nil { return info,err }
 	if len(line)>maxHandoffLineBytes { return info,fmt.Errorf("设备信息回执超过大小限制") }
-	if err:=json.Unmarshal([]byte(strings.TrimSuffix(line,"\n")),&info);err!=nil { return info,fmt.Errorf("设备信息回执格式无效") }
-	if info.Protocol!=protocolV1 || info.Type!="device_info_ack" || info.TransferID!=probeID ||
-		!info.Accepted || strings.TrimSpace(info.DeviceID)=="" { return info,fmt.Errorf("设备信息回执校验失败") }
-	info.DeviceID=cleanProtocolText(info.DeviceID,96)
-	info.DisplayName=cleanProtocolText(info.DisplayName,80)
-	info.Manufacturer=cleanProtocolText(info.Manufacturer,60)
-	info.Model=cleanProtocolText(info.Model,80)
-	info.ShortCode=cleanProtocolText(info.ShortCode,12)
-	if strings.TrimSpace(info.DeviceType)!="" { info.DeviceType=normalizedDeviceType(info.DeviceType,"phone") }
-	info.Platform=cleanProtocolText(info.Platform,24)
-	info.AppName=cleanProtocolText(info.AppName,60)
-	info.AppVersion=cleanProtocolText(info.AppVersion,32)
-	return info,nil
+	return parseDeviceInfoAck(strings.TrimSuffix(line, "\n"), probeID)
 }
 
 func normalizedDeviceType(value,fallback string) string {

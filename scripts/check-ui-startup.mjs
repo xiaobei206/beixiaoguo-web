@@ -533,4 +533,9 @@ assert.equal(mediaSession.playbackState, "none", "Closing the player must releas
 assert.equal(mediaSession.positionState, null, "Closing the player must clear stale lock-screen position state");
 assert.match(source, /navigator\.mediaSession|nav\.mediaSession/, "The player must integrate with the browser Media Session API");
 assert.match(source, /new window\.MediaMetadata/, "The player must publish native lock-screen metadata");
+assert.match(source, /return\s*\{\s*sender_name,\s*sender_device_id,\s*sender_device_type,\s*sender_platform:\s*platform\s*\}/,
+  "Handoff sender identity must use snake_case keys matching Go tv.HandoffRequest");
+assert.doesNotMatch(source, /return\s*\{\s*senderName,/,
+  "camelCase sender keys fail Go DisallowUnknownFields() with HTTP 400");
+
 console.log("UI smoke test passed: startup, settings, details, web fullscreen, PiP controls, Media Session metadata/actions/position, live playback speed status, swipe/hold separation, catalogue image retry/fallback, installation guide, and PWA manifest.");

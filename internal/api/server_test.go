@@ -2,14 +2,17 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/beilunyang/openhongguo/sdk"
 	"github.com/beilunyang/openhongguo/sdk/model"
+	"github.com/xiaobei206/beixiaoguo-web/internal/tv"
 )
 
 func TestClearAPICacheEmptiesEntriesAndReturnsFreedSize(t *testing.T) {
@@ -291,5 +294,29 @@ func TestIsCrossSiteMutation(t *testing.T) {
 				t.Fatalf("isCrossSiteMutation() = %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestTVHandoffAcceptsBrowserSnakeCasePayload(t *testing.T) {
+	payload := `{
+		"device_id":"tv-1",
+		"series_id":"series-1",
+		"series_title":"测试短剧",
+		"episode":2,
+		"position_ms":15000,
+		"sender_name":"iPhone 浏览器",
+		"sender_device_id":"web-id-1",
+		"sender_device_type":"phone",
+		"sender_platform":"ios"
+	}`
+	var req tv.HandoffRequest
+	dec := json.NewDecoder(strings.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		t.Fatalf("browser handoff payload rejected by DisallowUnknownFields: %v", err)
+	}
+	if req.SenderName != "iPhone 浏览器" || req.SenderDeviceID != "web-id-1" ||
+		req.SenderDeviceType != "phone" || req.SenderPlatform != "ios" {
+		t.Fatalf("unexpected decoded sender fields: %+v", req)
 	}
 }

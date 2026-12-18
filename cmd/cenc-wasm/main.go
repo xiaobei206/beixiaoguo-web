@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"syscall/js"
 	"time"
@@ -60,11 +61,13 @@ func openCENC(_ js.Value,args []js.Value) any {
 	return promise(func()(any,error){
 		if len(args)<5{return nil,errors.New("cenc.open needs id, total size, key hex, expiry and lease id")}
 		id:=args[0].String()
-		total:=int64(args[1].Float())
+		total, ok := safeJSInt64(args[1])
+		if !ok || total <= 0 { return nil, errors.New("invalid CENC media size") }
 		keyHex:=args[2].String()
-		exp:=int64(args[3].Float())
+		exp, ok := safeJSInt64(args[3])
+		if !ok || exp <= time.Now().UnixMilli() { return nil, errors.New("invalid CENC session expiry") }
 		leaseID:=args[4].String()
-		if id==""||leaseID==""||total<=0||exp<=time.Now().UnixMilli(){return nil,errors.New("invalid CENC session parameters")}
+		if id==""||leaseID=="" {return nil,errors.New("invalid CENC session parameters")}
 		return openLayoutWithLease(id,total,keyHex,exp,leaseID)
 	})
 }
@@ -279,13 +282,22 @@ func cencRangeFetcher(id string,total int64)cenc.Fetch {
 	}
 }
 
+func safeJSInt64(v js.Value) (int64, bool) {
+	if v.Type() != js.TypeNumber { return 0, false }
+	f := v.Float()
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > float64(1<<53-1) || f != math.Trunc(f) { return 0, false }
+	return int64(f), true
+}
+
 func decryptCENC(_ js.Value,args []js.Value) any{
 	if len(args)<4{return false}
 	id:=args[0].String()
-	offset:=int64(args[1].Float())
+	offset, validOffset := safeJSInt64(args[1])
 	value:=args[2]
 	leaseID:=args[3].String()
-	if id==""||leaseID==""||value.Type()!=js.TypeObject||value.Get("byteLength").Type()!=js.TypeNumber||offset<0{return false}
+	if id==""||leaseID==""||!validOffset||value.Type()!=js.TypeObject||value.IsNull()||value.Get("byteLength").Type()!=js.TypeNumber{return false}
+	byteLength, validLength := safeJSInt64(value.Get("byteLength"))
+	if !validLength || byteLength > int64(int(^uint(0)>>1)) { return false }
 	now:=time.Now().UnixMilli()
 	layoutsMu.Lock()
 	purgeExpired(now)
@@ -301,7 +313,7 @@ func decryptCENC(_ js.Value,args []js.Value) any{
 	}
 	layoutsMu.Unlock()
 	if !ok||entry.layout==nil{return false}
-	data:=make([]byte,value.Get("byteLength").Int())
+	data:=make([]byte,int(byteLength))
 	js.CopyBytesToGo(data,value)
 	entry.layout.Decrypt(data,offset)
 	js.CopyBytesToJS(value,data)

@@ -130,23 +130,30 @@ func (l *Layout) Decrypt(buf []byte, fileOffset int64) {
 	i := l.firstSampleEndingAfter(fileOffset)
 	for ; i < len(l.samples) && l.samples[i].offset < end; i++ {
 		s := l.samples[i]
+		if s.offset < 0 || s.size <= 0 || s.size > math.MaxInt64-s.offset {
+			continue
+		}
+		sampleEnd := s.offset + s.size
 		if s.subsamples == nil {
 			a := max64(fileOffset, s.offset)
-			b := min64(end, s.offset+s.size)
-			l.xor(buf[a-fileOffset:b-fileOffset], s.iv, a-s.offset)
+			b := min64(end, sampleEnd)
+			if a < b { l.xor(buf[a-fileOffset:b-fileOffset], s.iv, a-s.offset) }
 			continue
 		}
 		pos := s.offset
 		streamOffset := int64(0)
 		for _, sub := range s.subsamples {
+			if pos >= sampleEnd || sub.clear < 0 || sub.encrypted < 0 || sub.clear > sampleEnd-pos {
+				break
+			}
 			pos += sub.clear
-			encEnd := pos + sub.encrypted
+			encLen := sub.encrypted
+			if encLen > sampleEnd-pos { encLen = sampleEnd-pos }
+			encEnd := pos + encLen
 			a := max64(fileOffset, pos)
 			b := min64(end, encEnd)
-			if a < b {
-				l.xor(buf[a-fileOffset:b-fileOffset], s.iv, streamOffset+(a-pos))
-			}
-			streamOffset += sub.encrypted
+			if a < b { l.xor(buf[a-fileOffset:b-fileOffset], s.iv, streamOffset+(a-pos)) }
+			streamOffset += encLen
 			pos = encEnd
 		}
 	}
@@ -194,7 +201,13 @@ func findMoov(total int64, fetch Fetch) (int64, []byte, error) {
 		headCount = int64(len(head))
 	}
 
+	const maxTopLevelBoxes = 100_000
+	boxesVisited := 0
 	for offset := int64(0); offset+8 <= total; {
+		boxesVisited++
+		if boxesVisited > maxTopLevelBoxes {
+			return 0, nil, fmt.Errorf("%w: too many top-level boxes without moov", ErrBadMP4)
+		}
 		var header []byte
 		if offset+16 <= int64(len(head)) {
 			header = head[offset : offset+16]
@@ -336,6 +349,10 @@ func parseTrak(trakBox *box, moovOffset int64, fetch Fetch) ([]sample, error) {
 		return nil, nil
 	}
 
+	hasSenc := false
+	for _, child := range stbl.children(0) {
+		if child.typ == "senc" { hasSenc = true; break }
+	}
 	for _, child := range stbl.children(0) {
 		p0, count := child.bodyAt, child.bodyCount()
 		switch child.typ {
@@ -402,6 +419,7 @@ func parseTrak(trakBox *box, moovOffset int64, fetch Fetch) ([]sample, error) {
 			}
 			child.rename("free")
 		case "saiz":
+			if hasSenc { child.rename("free"); continue }
 			if count < 4 {
 				return nil, fmt.Errorf("%w: bad saiz box", ErrBadMP4)
 			}
@@ -422,6 +440,7 @@ func parseTrak(trakBox *box, moovOffset int64, fetch Fetch) ([]sample, error) {
 			}
 			child.rename("free")
 		case "saio":
+			if hasSenc { child.rename("free"); continue }
 			if count < 4 {
 				return nil, fmt.Errorf("%w: bad saio box", ErrBadMP4)
 			}

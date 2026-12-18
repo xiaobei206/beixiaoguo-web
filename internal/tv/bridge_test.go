@@ -246,3 +246,21 @@ func TestHandoffPositionUsesSharedSevenDayLimit(t *testing.T) {
 	}
 }
 
+
+func TestHandoffPreservesTemporaryServiceKeyAfterHydrationForRetry(t *testing.T) {
+	s := New()
+	const temporary = "hongguotv._hongguotv._tcp.local"
+	device := Device{DeviceType:"tv", DeviceID:"real-tv-1", Name:"客厅电视", ServiceName:temporary, Host:"192.168.1.20", Port:43210, InfoHydrated:true}
+	s.cacheHydratedDevice(temporary, device.DeviceID, device)
+	for _, key := range []string{temporary, "real-tv-1"} {
+		got, ok := s.devices[key]
+		if !ok || got.DeviceID != "real-tv-1" || !got.InfoHydrated {
+			t.Fatalf("lookup for %q = %+v, %v", key, got, ok)
+		}
+		if _, ok := s.seenAt[key]; !ok { t.Fatalf("missing retry timestamp for %q", key) }
+	}
+}
+func TestIsLocalAddressRejectsZoneLessIPv6LinkLocal(t *testing.T) {
+	if isLocalAddress("fe80::1234") { t.Fatal("zone-less IPv6 link-local address cannot be dialed reliably") }
+	if !isLocalAddress("fe80::1234%eth0") { t.Fatal("zoned IPv6 link-local address should remain eligible") }
+}

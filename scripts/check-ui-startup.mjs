@@ -24,6 +24,10 @@ assert.ok(routeBSource.includes("export async function runRouteBContinuous"), "T
 const episodeCacheSource = fs.readFileSync(new URL("../internal/webui/assets/episode-cache.js", import.meta.url), "utf8");
 assert.ok(source.includes('import("/assets/episode-cache.js?v=' + releaseVersion + '")'), "app.js must cache-bust episode-cache.js with VERSION");
 assert.ok(episodeCacheSource.includes("globalThis.__BXG_EPISODE_RAM_CACHE") && episodeCacheSource.includes("Range:"), "Episode cache must store encrypted Range bytes in browser RAM");
+assert.ok(episodeCacheSource.includes("function has("), "Episode cache must expose a RAM-presence check");
+assert.ok(source.includes("routeBMaterialCache") && source.includes("takeRouteBMaterial"), "Route B PlayInfo must be retained and reused only in memory");
+assert.ok(routeBSource.includes("let stopSession = null;") && routeBSource.includes("stopSession = async function stopSession"), "Continuous Route B failure cleanup must reach its stop function");
+assert.ok(routeBSource.includes("tail-gop-buffer-tolerated") && routeBSource.includes("appendedRecord.generation === generation"), "Route B must close MSE when the final GOP has a terminal buffer-edge mismatch");
 assert.ok(routeBSource.includes("__BXG_EPISODE_RAM_CACHE") && routeBSource.includes("allowConcurrent"), "Route B must use whole-episode RAM cache and parallel standby session");
 assert.ok(source.includes("promoteRouteBStandby") && source.includes("first_frame_ready:true"), "Scheme B must promote a prepared next-episode player");
 assert.match(source, /function maybeScheduleNearEndPrewarm/, "Standby must be scheduled near the end of the active episode");

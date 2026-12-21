@@ -140,6 +140,11 @@ func (l *Layout) BuildFMP4GopSegments(gopIndex int, fetch Fetch) (FMP4GopSegment
 	if gopIndex+1 < len(video.gopStarts) { vEnd = video.gopStarts[gopIndex+1] }
 	if vStart < 0 || vStart >= vEnd || vEnd > len(video.samples) { return FMP4GopSegments{}, fmt.Errorf("%w: invalid GOP sample window", ErrBadMP4) }
 	startTicks, endTicks := gopPresentationWindow(video.samples, vStart, vEnd)
+	startTicks = applyFMP4EditOffset(startTicks, video.editOffset)
+	endTicks = applyFMP4EditOffset(endTicks, video.editOffset)
+	if endTicks < startTicks {
+		endTicks = startTicks
+	}
 	startSec := float64(startTicks) / float64(video.timescale)
 	endSec := float64(endTicks) / float64(video.timescale)
 	if endSec <= startSec { return FMP4GopSegments{}, fmt.Errorf("%w: non-positive GOP duration", ErrBadMP4) }
@@ -273,6 +278,19 @@ func gopPresentationWindow(samples []fmp4Sample, vStart, vEnd int) (int64, int64
 	return minStart, maxEnd
 }
 
+func applyFMP4EditOffset(ticks, editOffset int64) int64 {
+	if ticks < 0 {
+		ticks = 0
+	}
+	if editOffset <= 0 {
+		return ticks
+	}
+	if ticks <= editOffset {
+		return 0
+	}
+	return ticks - editOffset
+}
+
 func selectAudioSamples(track *fmp4Track, startSec, endSec float64, gopIndex int, isLastGop bool) []int {
 	if track == nil || track.timescale == 0 || len(track.samples) == 0 { return nil }
 	presentationSeconds := func(index int) float64 {
@@ -369,9 +387,7 @@ func parseFMP4Track(trak *box) (*fmp4Track,error) {
 		for i,s:=range t.samples {if s.sync{t.gopStarts=append(t.gopStarts,i)}}
 		if len(t.gopStarts)==0{return nil,fmt.Errorf("%w: video track has no random access sample",ErrBadMP4)}
 	}
-	if kind=="soun" {
-		t.editOffset=parseEditMediaTime(trak,timescale)
-	}
+	t.editOffset=parseEditMediaTime(trak,timescale)
 	return t,nil
 }
 
@@ -581,7 +597,11 @@ func buildFMP4Info(tracks []*fmp4Track) FMP4Info {
 		for _, sample := range t.samples {
 			dts += uint64(sample.duration)
 		}
-		duration := float64(dts) / float64(t.timescale)
+		effectiveTicks := int64(dts) - t.editOffset
+		if effectiveTicks < 0 {
+			effectiveTicks = 0
+		}
+		duration := float64(effectiveTicks) / float64(t.timescale)
 		info := FMP4TrackInfo{
 			TrackID: t.id, Kind: t.kind, Codec: t.codec, Timescale: t.timescale,
 			DurationSeconds: duration, SampleCount: len(t.samples),
@@ -606,6 +626,11 @@ func buildFMP4Info(tracks []*fmp4Track) FMP4Info {
 				sampleEnd = video.gopStarts[index+1]
 			}
 			startTicks, endTicks := gopPresentationWindow(video.samples, sampleStart, sampleEnd)
+			startTicks = applyFMP4EditOffset(startTicks, video.editOffset)
+			endTicks = applyFMP4EditOffset(endTicks, video.editOffset)
+			if endTicks < startTicks {
+				endTicks = startTicks
+			}
 			startSec := float64(startTicks) / float64(video.timescale)
 			endSec := float64(endTicks) / float64(video.timescale)
 			if index > 0 && startSec < out.GOPs[index-1].StartSec {

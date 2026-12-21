@@ -738,8 +738,7 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
     return bufferedRangeCovers(audioBuffer, probeStart, probeEnd, 0.05);
   };
   let recoveryTarget = -1;
-
-
+  let stopSession = null;
 
   const emitFailure = (error) => {
     if (fatal || stopped) return;
@@ -765,7 +764,7 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
       },
       mediaSourceReadyState: String(mediaSource.readyState || "")
     });
-    void stopSession({ restoreOriginal: false, fromPump: true });
+    if (stopSession) void stopSession({ restoreOriginal: false, fromPump: true });
   };
 
   let prefetchedGop = null;
@@ -904,6 +903,27 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
       }
       if (appendDisposition === "buffer-gap") {
         const gop = gops[index];
+        const appendedRecord = appended.get(index);
+        let hasVideoBufferedRange = false;
+        try { hasVideoBufferedRange = !!videoBuffer && videoBuffer.buffered.length > 0; } catch {}
+        if (index === gops.length - 1 &&
+            appendedRecord && appendedRecord.generation === generation &&
+            hasVideoBufferedRange &&
+            mediaSource.readyState === "open" &&
+            !videoBuffer.updating && !audioBuffer.updating) {
+          nextGopIndex = gops.length;
+          emit("playback.cenc.route-b.continuous.tail-gop-buffer-tolerated", "warn", {
+            gopIndex: Number(gop.index),
+            expectedStartSec: Number(gop.startSec),
+            expectedEndSec: Number(gop.endSec),
+            appendedStartSec: Number(appendedRecord.startSec),
+            appendedEndSec: Number(appendedRecord.endSec),
+            videoBuffered: formatBufferedRanges(videoBuffer),
+            audioBuffered: formatBufferedRanges(audioBuffer)
+          });
+          try { mediaSource.endOfStream(); } catch {}
+          break;
+        }
         const error = routeBError(
           "mse-gop-buffer-no-progress",
           "Route B already appended this GOP but the SourceBuffer ranges do not cover it; refusing a duplicate append loop"
@@ -1070,7 +1090,7 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
     state.keepAlive = true;
     void schedulePump();
 
-    async function stopSession(stopOptions = {}) {
+    stopSession = async function stopSession(stopOptions = {}) {
       clearPrefetchedGop();
       if (!stopPromise) {
         stopPromise = (async () => {
@@ -1120,7 +1140,7 @@ async function startContinuousFMP4Playback(video, state, emit, options = {}) {
         if (activeRouteBSessionStop === stopSession) activeRouteBSessionStop = null;
       }
       return stopPromise;
-    }
+    };
 
     if (!options.allowConcurrent) activeRouteBSessionStop = stopSession;
     return {

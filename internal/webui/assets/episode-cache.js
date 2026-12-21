@@ -9,6 +9,7 @@ if(usedBytes()+reservedBytes<=budgetBytes&&!oversize)break;if(oversize)victim=ov
 if(!victim)break;erase(victim);}}
 function configure(o={}){budgetBytes=pick(o.ramBudgetMiB,[128,256,512,768,1024],512)*1048576;episodeCapBytes=pick(o.episodeLimitMiB,[16,32,64,128],64)*1048576;trim();return stats();}
 function retain(keys){pinned=new Set((Array.isArray(keys)?keys:[]).map(String));trim();}
+function has(key){const e=entries.get(String(key||""));if(!e)return false;e.lastUsed=Date.now();return true;}
 function readRange(key,offset,count){const e=entries.get(String(key||"")),a=Number(offset),n=Number(count);if(!e||!Number.isSafeInteger(a)||!Number.isSafeInteger(n)||a<0||n<=0||a>e.total||n>e.total-a)return null;e.lastUsed=Date.now();return {bytes:e.bytes.slice(a,a+n),totalBytes:e.total};}
 function stats(){return {episodeCount:entries.size,usedBytes:usedBytes(),reservedBytes,budgetBytes,episodeCapBytes,inFlight:jobs.size,budgetMiB:Math.round(budgetBytes/1048576),episodeCapMiB:Math.round(episodeCapBytes/1048576)};}
 function clear(){for(const j of jobs.values())try{j.controller.abort();}catch{}for(const k of Array.from(entries.keys()))erase(k);pinned.clear();return stats();}
@@ -32,5 +33,5 @@ async function preload(o={}){const key=String(o.cacheKey||""),urlList=sources(o.
 const controller=new AbortController(),external=o.signal||null,abort=()=>controller.abort();if(external){if(external.aborted)controller.abort();else external.addEventListener("abort",abort,{once:true});}
 const task=(async()=>{await acquireSlot();try{if(controller.signal.aborted)return {ok:false,reason:"aborted"};return await download(key,urlList,controller.signal);}finally{releaseSlot();if(external)external.removeEventListener("abort",abort);}})();
 jobs.set(key,{controller,promise:task});try{return await task;}finally{if(jobs.get(key)?.promise===task)jobs.delete(key);}}
-const api={configure,retain,readRange,stats,clear,preload};try{globalThis.__BXG_EPISODE_RAM_CACHE=api;}catch{}
-export {configure,retain,readRange,stats,clear,preload};export default api;
+const api={configure,retain,has,readRange,stats,clear,preload};try{globalThis.__BXG_EPISODE_RAM_CACHE=api;}catch{}
+export {configure,retain,has,readRange,stats,clear,preload};export default api;

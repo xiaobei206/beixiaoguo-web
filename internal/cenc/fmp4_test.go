@@ -279,6 +279,34 @@ func TestFMP4SilentTailGopReturnsEmptyAudioSegment(t *testing.T) {
 }
 
 
+func TestFMP4VideoEditOffsetAdjustsGOPTimelineAndDuration(t *testing.T) {
+	editOffset := int32(1000)
+	trakBytes := makeFMP4TestTrack(
+		1, "vide", 90000, [][]byte{{0x10, 0x11}}, []int64{0},
+		makeHEVCTestSampleEntry(), 3000, []int32{0}, []uint32{1}, &editOffset,
+	)
+	trak, ok := parseBox(trakBytes, 0, len(trakBytes))
+	if !ok {
+		t.Fatal("failed to parse synthetic video track")
+	}
+	track, err := parseFMP4Track(trak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if track == nil || track.editOffset != int64(editOffset) {
+		t.Fatalf("video edit offset = %+v, want %d", track, editOffset)
+	}
+	info := buildFMP4Info([]*fmp4Track{track})
+	wantDuration := float64(2000) / 90000
+	if math.Abs(info.DurationSeconds-wantDuration) > 1e-9 {
+		t.Fatalf("video duration = %.9f, want %.9f", info.DurationSeconds, wantDuration)
+	}
+	if len(info.GOPs) != 1 || math.Abs(info.GOPs[0].StartSec) > 1e-9 ||
+		math.Abs(info.GOPs[0].EndSec-wantDuration) > 1e-9 {
+		t.Fatalf("video GOP timeline = %+v, want [0, %.9f]", info.GOPs, wantDuration)
+	}
+}
+
 func TestParseEditMediaTimeSkipsEmptyEditEntries(t *testing.T) {
 	emptyEntry := make([]byte, 12)
 	binary.BigEndian.PutUint32(emptyEntry[0:4], 1024)

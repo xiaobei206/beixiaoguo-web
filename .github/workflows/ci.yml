@@ -27,6 +27,15 @@ jobs:
         run: go mod tidy
       - name: Build Route B CENC WebAssembly assets
         run: sh scripts/build-cenc-wasm.sh
+      - name: Upload Route B runtime assets for synchronization
+        uses: actions/upload-artifact@v4
+        with:
+          name: beixiaoguo-route-b-runtime
+          path: |
+            internal/webui/assets/cenc-range.wasm
+            internal/webui/assets/wasm_exec.js
+          if-no-files-found: error
+          retention-days: 7
       - name: Test
         run: go test -race ./...
       - name: Check browser JavaScript syntax

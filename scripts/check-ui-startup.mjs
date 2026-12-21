@@ -18,7 +18,7 @@ assert.ok(indexSource.includes('value="proxy" selected'), "N1 proxy playback mus
 assert.ok(indexSource.includes('value="route-b"'), "Route B must be selectable as an alternative");
 for (const id of ["pref-transition-mode","pref-full-episode-preload","pref-ram-budget-mib","pref-episode-cap-mib","pref-a-preload-next","pref-b-preload-next","pref-a-retain-previous","pref-b-retain-previous","clear-local-episode-cache"]) assert.ok(indexSource.includes('id="' + id + '"'), "Missing browser RAM/preload setting " + id);
 assert.ok(indexSource.includes('value="b">方案 B：双播放器 + 第一帧接力</option>'), "Settings must expose Scheme B first-frame handoff");
-assert.ok(source.includes('playQuery.set("transport", "route-b")'), "The browser must explicitly request Route B playback material");
+assert.ok(source.includes('transport:"route-b"') && source.includes("getRouteBMaterial"), "The browser must explicitly request Route B playback material");
 assert.ok(source.includes("runRouteBContinuous"), "The player must invoke Route B continuous playback");
 assert.ok(routeBSource.includes("export async function runRouteBContinuous"), "The imported Route B module must expose continuous playback");
 const episodeCacheSource = fs.readFileSync(new URL("../internal/webui/assets/episode-cache.js", import.meta.url), "utf8");

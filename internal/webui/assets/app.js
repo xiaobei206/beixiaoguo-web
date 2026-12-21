@@ -125,7 +125,7 @@
     if(info)dropRouteBMaterial(ep,quality);
     return info;
   }
-  async function getEpisodeCache(){if(!episodeCacheModulePromise)episodeCacheModulePromise=import("/assets/episode-cache.js?v=0.1.56").then(m=>{m.configure({ramBudgetMiB:transitionPrefs.ramBudgetMiB,episodeLimitMiB:transitionPrefs.episodeCapMiB});return m;}).catch(e=>{episodeCacheModulePromise=null;recordDebugEvent("playback.episode-cache.load-failed","warn",{error:String(e&&e.message||e)},"playback");throw e;});
+  async function getEpisodeCache(){if(!episodeCacheModulePromise)episodeCacheModulePromise=import("/assets/episode-cache.js?v=0.1.57").then(m=>{m.configure({ramBudgetMiB:transitionPrefs.ramBudgetMiB,episodeLimitMiB:transitionPrefs.episodeCapMiB});return m;}).catch(e=>{episodeCacheModulePromise=null;recordDebugEvent("playback.episode-cache.load-failed","warn",{error:String(e&&e.message||e)},"playback");throw e;});
     const m=await episodeCacheModulePromise;m.configure({ramBudgetMiB:transitionPrefs.ramBudgetMiB,episodeLimitMiB:transitionPrefs.episodeCapMiB});return m;}
   function updateTransitionSettingsVisibility(){const mode=$("#pref-transition-mode")?$("#pref-transition-mode").value:transitionPrefs.mode;const a=$("#transition-scheme-a-settings"),b=$("#transition-scheme-b-settings");if(a)a.hidden=mode==="b";if(b)b.hidden=mode!=="b";}
   function readTransitionForm(){const old=transitionPrefs;return normalizeTransitionPrefs({mode:$("#pref-transition-mode")?.value||old.mode,
@@ -513,7 +513,7 @@
       // Remove the key from the response object before any more asynchronous work.
       info.clear_key_hex="";
       warm.crossOrigin="anonymous";
-      const route=await import("/assets/route-b.js?v=0.1.56");
+      const route=await import("/assets/route-b.js?v=0.1.57");
       const cacheKey=episodeCacheKey(ep,info.quality||quality);
       let failure="下一集首帧预热失败",ready=null;
       try{
@@ -2830,7 +2830,7 @@
         }
         video.crossOrigin = "anonymous";
         status.textContent = "Route B 正在启动浏览器 Range/WASM 解密和双轨 MSE…";
-        const routeBModule = await import("/assets/route-b.js?v=0.1.56");
+        const routeBModule = await import("/assets/route-b.js?v=0.1.57");
         if (requestID !== playback.requestId) return;
 
         let session = null;
